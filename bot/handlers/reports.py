@@ -3,8 +3,11 @@
 import httpx
 from aiogram import Router
 from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 from loguru import logger
+
+from bot.middlewares.db import get_api_client
 
 router = Router(name="reports")
 
@@ -73,10 +76,11 @@ async def _fetch_and_send_report(message: Message, client: httpx.AsyncClient, bu
 
 @router.message(Command("report"))
 @router.message(Command("month"))
-async def cmd_month(message: Message, data: dict) -> None:
+async def cmd_month(message: Message, state: FSMContext, **_kw) -> None:
     """Show monthly financial report."""
-    client: httpx.AsyncClient = data["api_client"]
-    business_id = data.get("business_id")
+    client = get_api_client()
+    fsm_data = await state.get_data()
+    business_id = fsm_data.get("business_id")
     if not business_id:
         await message.answer("❌ Сначала создайте бизнес через /start.")
         return
@@ -84,10 +88,11 @@ async def cmd_month(message: Message, data: dict) -> None:
 
 
 @router.message(Command("day"))
-async def cmd_day(message: Message, data: dict) -> None:
+async def cmd_day(message: Message, state: FSMContext, **_kw) -> None:
     """Show daily financial report."""
-    client: httpx.AsyncClient = data["api_client"]
-    business_id = data.get("business_id")
+    client = get_api_client()
+    fsm_data = await state.get_data()
+    business_id = fsm_data.get("business_id")
     if not business_id:
         await message.answer("❌ Сначала создайте бизнес через /start.")
         return
@@ -95,10 +100,11 @@ async def cmd_day(message: Message, data: dict) -> None:
 
 
 @router.message(Command("week"))
-async def cmd_week(message: Message, data: dict) -> None:
+async def cmd_week(message: Message, state: FSMContext, **_kw) -> None:
     """Show weekly financial report."""
-    client: httpx.AsyncClient = data["api_client"]
-    business_id = data.get("business_id")
+    client = get_api_client()
+    fsm_data = await state.get_data()
+    business_id = fsm_data.get("business_id")
     if not business_id:
         await message.answer("❌ Сначала создайте бизнес через /start.")
         return
@@ -106,15 +112,15 @@ async def cmd_week(message: Message, data: dict) -> None:
 
 
 @router.message(Command("ai"))
-async def cmd_ai_report(message: Message, data: dict) -> None:
+async def cmd_ai_report(message: Message, state: FSMContext, **_kw) -> None:
     """Generate AI commentary on weekly financials."""
-    client: httpx.AsyncClient = data["api_client"]
-    business_id = data.get("business_id")
+    client = get_api_client()
+    fsm_data = await state.get_data()
+    business_id = fsm_data.get("business_id")
     if not business_id:
         await message.answer("❌ Сначала создайте бизнес через /start.")
         return
 
-    # Show typing indicator while we fetch + generate
     try:
         # Fetch weekly summary
         summary_resp = await client.get("/reports/summary", params={

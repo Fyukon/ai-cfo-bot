@@ -1,8 +1,11 @@
 """/settings handler — show business settings."""
 
 import httpx
+from bot.middlewares.db import get_api_client
 from aiogram import Router
+from bot.middlewares.db import get_api_client
 from aiogram.filters import Command
+from bot.middlewares.db import get_api_client
 from aiogram.types import Message
 from loguru import logger
 
@@ -10,7 +13,8 @@ router = Router(name="settings")
 
 
 @router.message(Command("settings"))
-async def cmd_settings(message: Message, api_client: httpx.AsyncClient):
+async def cmd_settings(message: Message, **_kw):
+    client = get_api_client()
     """Show current business settings."""
     try:
         resp = await api_client.get("/businesses/current", params={"user_id": message.from_user.id})

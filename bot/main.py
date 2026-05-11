@@ -4,8 +4,12 @@ Run with: python -m bot.main
 """
 
 import asyncio
+import importlib
+import os
+from typing import Optional
 
-from aiogram import Bot, Dispatcher
+from aiogram import Bot, Dispatcher, Router
+from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.types import BotCommand
 from loguru import logger
 
@@ -30,21 +34,17 @@ async def set_commands(bot: Bot) -> None:
         BotCommand(command="settings", description="Настройки"),
         BotCommand(command="delete_my_data", description="Удалить мои данные"),
     ]
-    await bot.set_my_commands(commands)
-    logger.info("Bot commands registered")
+    try:
+        await bot.set_my_commands(commands)
+        logger.info("Bot commands registered")
+    except Exception as e:
+        logger.warning(f"Could not set bot commands: {e}")
 
 
-def get_handlers_router():
-    """Import and return a combined router from all handler modules.
-
-    Returns an empty router if the handlers package is not yet populated.
-    """
-    from aiogram import Router
-
+def get_handlers_router() -> Router:
+    """Import and return a combined router from all handler modules."""
     root_router = Router()
 
-    # Try to import handler routers as they become available.
-    # Each handler module should expose a ``router`` instance.
     handler_modules = [
         ("bot.handlers.start", "router"),
         ("bot.handlers.transactions", "router"),
@@ -59,8 +59,6 @@ def get_handlers_router():
 
     for module_path, attr_name in handler_modules:
         try:
-            import importlib
-
             mod = importlib.import_module(module_path)
             sub_router = getattr(mod, attr_name, None)
             if sub_router is not None:
@@ -72,25 +70,39 @@ def get_handlers_router():
     return root_router
 
 
+def create_session() -> Optional[AiohttpSession]:
+    """Create an aiogram session with proxy if configured."""
+    proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or os.environ.get("TELEGRAM_PROXY_URL")
+    if proxy:
+        logger.info(f"Configuring proxy: {proxy}")
+        return AiohttpSession(proxy=proxy)
+    return None
+
+
 async def main() -> None:
     """Configure and start the bot in long-polling mode."""
     logger.info("Starting AI CFO Bot…")
 
-    bot = Bot(token=settings.bot_token)
+    session = create_session()
+    bot = Bot(token=settings.bot_token, session=session) if session else Bot(token=settings.bot_token)
     dp = Dispatcher()
 
-    # Register middlewares (order matters: last added = outermost).
+    # Register middlewares
     dp.update.middleware(DatabaseMiddleware())
 
-    # Include all handler routers.
+    # Include all handler routers
     router = get_handlers_router()
     dp.include_router(router)
 
-    # Register bot commands on startup.
+    # Register bot commands on startup (non-critical)
     await set_commands(bot)
 
     logger.info("Bot is polling for updates…")
-    await dp.start_polling(bot)
+    try:
+        await dp.start_polling(bot)
+    except Exception as e:
+        logger.error(f"Polling error: {e}")
+        raise
 
 
 if __name__ == "__main__":

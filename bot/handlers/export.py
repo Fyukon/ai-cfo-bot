@@ -12,7 +12,7 @@ router = Router(name="export")
 
 
 @router.message(Command("export"))
-async def cmd_export(message: Message):
+async def cmd_export(message: Message, **_kw):
     """Prompt user to choose export period."""
     await message.answer(
         "📤 Выберите период для экспорта отчёта в Excel:",

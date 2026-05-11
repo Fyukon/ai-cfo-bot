@@ -12,9 +12,9 @@ class TransactionStates(StatesGroup):
 
 
 class TransactionFlow(StatesGroup):
-    """Alias for handlers that import TransactionFlow."""
+    """FSM for /add command flow — referenced by transactions.py."""
 
-    waiting_for_text = State()
+    waiting_for_transaction_text = State()
     waiting_for_confirmation = State()
     choosing_category = State()
 
@@ -22,7 +22,7 @@ class TransactionFlow(StatesGroup):
 class BusinessSetup(StatesGroup):
     """States for business onboarding."""
 
-    waiting_for_name = State()
+    waiting_for_business_name = State()
 
 
 class ImportFlow(StatesGroup):

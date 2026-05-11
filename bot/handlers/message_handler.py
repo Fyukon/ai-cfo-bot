@@ -5,6 +5,7 @@ from aiogram import F, Router
 from aiogram.types import Message
 from loguru import logger
 
+from bot.middlewares.db import get_api_client
 from bot.keyboards.inline import debt_actions_kb, edit_transaction_kb
 
 router = Router(name="message_handler")
@@ -25,18 +26,10 @@ def _fmt_amount(amount: float) -> str:
 
 
 @router.message(F.text, ~F.text.startswith("/"))
-async def handle_any_text(message: Message, data: dict) -> None:
+async def handle_any_text(message: Message, **_kw) -> None:
     """Catch-all text handler — routes via AI parse-message intent."""
-    client: httpx.AsyncClient = data["api_client"]
-    business_id: str | None = data.get("business_id")
-    user_id: str | None = data.get("user_id")
+    client = get_api_client()
     text = message.text.strip()
-
-    if not business_id or not user_id:
-        await message.answer(
-            "👋 Похоже, у вас ещё нет бизнеса. Используйте /start для настройки."
-        )
-        return
 
     # Parse message via AI
     try:
@@ -54,22 +47,21 @@ async def handle_any_text(message: Message, data: dict) -> None:
         await message.answer("❌ Ошибка обработки. Попробуйте позже.")
         return
 
-    # ── Route by intent ────────────────────────
-
+    # Route by intent
     if intent == "create_transaction":
-        await _handle_create_transaction(message, client, business_id, user_id, parsed, text)
+        await _handle_create_transaction(message, client, parsed, text)
 
     elif intent == "create_debt":
-        await _handle_create_debt(message, client, business_id, parsed)
+        await _handle_create_debt(message, client, parsed)
 
     elif intent in ("ask_report", "ask_summary"):
-        await _handle_ask_report(message, client, business_id)
+        await _handle_ask_report(message, client)
 
     elif intent == "ask_debts":
-        await _handle_ask_debts(message, client, business_id)
+        await _handle_ask_debts(message, client)
 
     elif intent == "edit_last_transaction":
-        await _handle_edit_last(message, client, business_id, user_id)
+        await _handle_edit_last(message, client)
 
     else:
         await message.answer(HELP_HINT)
@@ -81,8 +73,6 @@ async def handle_any_text(message: Message, data: dict) -> None:
 async def _handle_create_transaction(
     message: Message,
     client: httpx.AsyncClient,
-    business_id: str,
-    user_id: str,
     parsed: dict,
     raw_text: str,
 ) -> None:
@@ -110,12 +100,7 @@ async def _handle_create_transaction(
         }
         body = {k: v for k, v in body.items() if v is not None or k in ("type", "amount", "source")}
 
-        save_resp = await client.post(
-            "/transactions",
-            params={"business_id": business_id, "user_id": user_id},
-            json=body,
-        )
-
+        save_resp = await client.post("/transactions", json=body)
         if save_resp.status_code in (200, 201):
             lines = [f"{type_label}: *{_fmt_amount(float(amount))}*"]
             if category:
@@ -134,7 +119,6 @@ async def _handle_create_transaction(
 async def _handle_create_debt(
     message: Message,
     client: httpx.AsyncClient,
-    business_id: str,
     parsed: dict,
 ) -> None:
     """Create a debt record from parsed AI data."""
@@ -156,18 +140,11 @@ async def _handle_create_debt(
         }
         body = {k: v for k, v in body.items() if v is not None or k in ("direction", "amount")}
 
-        resp = await client.post(
-            "/debts",
-            params={"business_id": business_id},
-            json=body,
-        )
-
+        resp = await client.post("/debts", json=body)
         if resp.status_code in (200, 201):
             debt = resp.json()
             debt_id = debt.get("id", "")
-            lines = [
-                f"{dir_label}: *{_fmt_amount(float(amount))}*",
-            ]
+            lines = [f"{dir_label}: *{_fmt_amount(float(amount))}*"]
             if counterparty:
                 lines.append(f"🏢 {counterparty}")
             await message.answer(
@@ -185,14 +162,10 @@ async def _handle_create_debt(
 async def _handle_ask_report(
     message: Message,
     client: httpx.AsyncClient,
-    business_id: str,
 ) -> None:
     """Fetch and display a monthly financial summary."""
     try:
-        resp = await client.get("/reports/summary", params={
-            "business_id": business_id,
-            "period": "month",
-        })
+        resp = await client.get("/reports/summary", params={"period": "month"})
         if resp.status_code != 200:
             await message.answer("❌ Не удалось загрузить отчёт.")
             return
@@ -233,20 +206,16 @@ async def _handle_ask_report(
 async def _handle_ask_debts(
     message: Message,
     client: httpx.AsyncClient,
-    business_id: str,
 ) -> None:
     """Fetch and display open debts."""
     try:
-        resp = await client.get("/debts", params={
-            "business_id": business_id,
-            "status": "open",
-        })
+        resp = await client.get("/debts", params={"status": "open"})
         if resp.status_code != 200:
             await message.answer("❌ Не удалось загрузить долги.")
             return
 
         body = resp.json()
-        items = body.get("items", [])
+        items = body if isinstance(body, list) else body.get("items", [])
         if not items:
             await message.answer("✅ Открытых долгов нет.")
             return
@@ -256,7 +225,7 @@ async def _handle_ask_debts(
         for d in items:
             direction = "🟢 Нам должны" if d.get("direction") == "client_owes_us" else "🔴 Мы должны"
             amt = float(d.get("amount", 0))
-            cp = d.get("counterparty_name", "—")
+            cp = d.get("counterparty_name", d.get("counterparty", "—"))
             total += amt
             lines.append(f"{direction} {_fmt_amount(amt)} — {cp}")
 
@@ -273,22 +242,16 @@ async def _handle_ask_debts(
 async def _handle_edit_last(
     message: Message,
     client: httpx.AsyncClient,
-    business_id: str,
-    user_id: str,
 ) -> None:
     """Fetch last transaction and show edit buttons."""
     try:
-        resp = await client.get("/transactions", params={
-            "business_id": business_id,
-            "limit": 1,
-            "offset": 0,
-        })
+        resp = await client.get("/transactions", params={"limit": 1, "offset": 0})
         if resp.status_code != 200:
             await message.answer("❌ Не удалось загрузить последнюю операцию.")
             return
 
         body = resp.json()
-        items = body.get("items", [])
+        items = body if isinstance(body, list) else body.get("items", [])
         if not items:
             await message.answer("📭 Операций пока нет.")
             return
@@ -297,8 +260,8 @@ async def _handle_edit_last(
         tx_id = tx.get("id", "")
         tx_type = tx.get("type", "expense")
         amount = float(tx.get("amount", 0))
-        cat = tx.get("category_id", "")
-        cp = tx.get("counterparty_name", "")
+        cat = tx.get("category_name", tx.get("category_id", ""))
+        cp = tx.get("counterparty_name", tx.get("counterparty", ""))
         comment = tx.get("comment", "")
         tx_date = tx.get("transaction_date", "")
 
@@ -310,7 +273,7 @@ async def _handle_edit_last(
         if cp:
             lines.append(f"🏢 {cp}")
         if cat:
-            lines.append(f"📂 ID категории: `{cat}`")
+            lines.append(f"📂 {cat}")
         if comment:
             lines.append(f"💬 {comment}")
         if tx_date:

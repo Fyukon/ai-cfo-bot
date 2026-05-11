@@ -1,8 +1,11 @@
 """/categories handler — list and edit categories."""
 
 import httpx
+from bot.middlewares.db import get_api_client
 from aiogram import F, Router
+from bot.middlewares.db import get_api_client
 from aiogram.filters import Command
+from bot.middlewares.db import get_api_client
 from aiogram.types import CallbackQuery, Message
 from loguru import logger
 
@@ -10,7 +13,8 @@ router = Router(name="categories")
 
 
 @router.message(Command("categories"))
-async def cmd_categories(message: Message, api_client: httpx.AsyncClient):
+async def cmd_categories(message: Message, **_kw):
+    client = get_api_client()
     """List all categories for the user's business."""
     try:
         resp = await api_client.get("/categories", params={"business_id": "current"})

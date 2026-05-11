@@ -9,6 +9,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from loguru import logger
 
+from bot.middlewares.db import get_api_client
 from bot.keyboards.inline import import_confirm_kb
 from bot.states.transaction import ImportFlow
 
@@ -19,7 +20,7 @@ MAX_FILE_SIZE = 10 * 1024 * 1024  # 10 MB
 
 
 @router.message(Command("upload"))
-async def cmd_upload(message: Message, state: FSMContext):
+async def cmd_upload(message: Message, state: FSMContext, **_kw):
     """Prompt user to send a CSV or XLSX file."""
     await state.set_state(ImportFlow.waiting_for_file)
     await message.answer(
@@ -31,7 +32,8 @@ async def cmd_upload(message: Message, state: FSMContext):
 
 
 @router.message(ImportFlow.waiting_for_file, F.document)
-async def handle_file_upload(message: Message, state: FSMContext, api_client: httpx.AsyncClient):
+async def handle_file_upload(message: Message, state: FSMContext, **_kw):
+    client = get_api_client()
     """Receive and process uploaded CSV/XLSX file."""
     document = message.document
 
@@ -64,7 +66,7 @@ async def handle_file_upload(message: Message, state: FSMContext, api_client: ht
 
         # Upload to API
         files = {"file": (document.file_name, content, document.mime_type or "application/octet-stream")}
-        resp = await api_client.post(
+        resp = await client.post(
             "/files/upload",
             files=files,
             params={"business_id": "placeholder"},  # Will be set by middleware
@@ -76,14 +78,14 @@ async def handle_file_upload(message: Message, state: FSMContext, api_client: ht
             return
 
         resp.raise_for_status()
-        data = resp.json()
+        api_data = resp.json()
 
         # Show import preview
         preview_lines = []
         total_income = 0.0
         total_expense = 0.0
 
-        for op in data.get("operations", [])[:10]:
+        for op in api_data.get("operations", [])[:10]:
             emoji = "💰" if op.get("type") == "income" else "💸"
             preview_lines.append(
                 f"{emoji} {op.get('date', '—')} | {op.get('amount', 0):,.0f} ₽ | {op.get('description', '—')[:40]}"
@@ -96,7 +98,7 @@ async def handle_file_upload(message: Message, state: FSMContext, api_client: ht
         preview_text = "\n".join(preview_lines) if preview_lines else "Нет операций для импорта"
 
         msg = (
-            f"📋 Предпросмотр импорта ({data.get('total_rows', 0)} операций):\n\n"
+            f"📋 Предпросмотр импорта ({api_data.get('total_rows', 0)} операций):\n\n"
             f"{preview_text}\n\n"
             f"Доходы: {total_income:,.0f} ₽\n"
             f"Расходы: {total_expense:,.0f} ₽\n\n"
@@ -105,7 +107,7 @@ async def handle_file_upload(message: Message, state: FSMContext, api_client: ht
 
         await message.answer(
             msg,
-            reply_markup=import_confirm_kb(data.get("file_id", "")),
+            reply_markup=import_confirm_kb(api_data.get("file_id", "")),
         )
     except Exception as e:
         logger.error(f"File upload error: {e}")
@@ -115,18 +117,19 @@ async def handle_file_upload(message: Message, state: FSMContext, api_client: ht
 
 
 @router.callback_query(F.data.startswith("import_confirm_"))
-async def confirm_import(callback: CallbackQuery, api_client: httpx.AsyncClient):
+async def confirm_import(callback: CallbackQuery, **_kw):
+    client = get_api_client()
     """Confirm and execute the CSV/XLSX import."""
     file_id = callback.data.replace("import_confirm_", "")
 
     try:
-        resp = await api_client.post(f"/files/{file_id}/import")
+        resp = await client.post(f"/files/{file_id}/import")
         resp.raise_for_status()
-        data = resp.json()
+        api_data = resp.json()
 
         await callback.message.edit_text(
-            f"✅ Импортировано {data.get('rows_imported', 0)} из "
-            f"{data.get('rows_total', 0)} операций."
+            f"✅ Импортировано {api_data.get('rows_imported', 0)} из "
+            f"{api_data.get('rows_total', 0)} операций."
         )
     except Exception as e:
         logger.error(f"Import error: {e}")

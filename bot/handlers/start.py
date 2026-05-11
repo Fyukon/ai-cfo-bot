@@ -7,6 +7,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from loguru import logger
 
+from bot.middlewares.db import get_api_client
 from bot.keyboards.inline import delete_data_confirm_kb
 from bot.states.transaction import BusinessSetup
 
@@ -96,24 +97,24 @@ async def _get_business(client: httpx.AsyncClient, user_id: str) -> dict | None:
 
 
 @router.message(CommandStart())
-async def cmd_start(message: Message, state: FSMContext, data: dict) -> None:
+async def cmd_start(message: Message, state: FSMContext, **_kw) -> None:
     """Handle /start — register user, find/create business, show welcome."""
-    client: httpx.AsyncClient = data["api_client"]
-    telegram_id: int = data.get("telegram_id", message.from_user.id)
-    username: str | None = data.get("username", message.from_user.username)
-    full_name: str | None = data.get("full_name", message.from_user.full_name)
+    client = get_api_client()
+    telegram_id: int = message.from_user.id
+    username: str | None = message.from_user.username
+    full_name: str | None = message.from_user.full_name
 
     await state.clear()
 
     try:
         user = await _get_or_create_user(client, telegram_id, username, full_name)
         user_id = user["id"]
-        data["user_id"] = user_id
+        await state.update_data(user_id=user_id)
 
         business = await _get_business(client, user_id)
 
         if business is None:
-            data["business_id"] = None
+            await state.update_data(business_id=None)
             await state.set_state(BusinessSetup.waiting_for_business_name)
             await message.answer(
                 f"{WELCOME_TEXT}\n\n"
@@ -121,7 +122,7 @@ async def cmd_start(message: Message, state: FSMContext, data: dict) -> None:
                 parse_mode="Markdown",
             )
         else:
-            data["business_id"] = business["id"]
+            await state.update_data(business_id=business["id"])
             await message.answer(WELCOME_TEXT, parse_mode="Markdown")
 
     except Exception as e:
@@ -130,10 +131,11 @@ async def cmd_start(message: Message, state: FSMContext, data: dict) -> None:
 
 
 @router.message(BusinessSetup.waiting_for_business_name, F.text)
-async def process_business_name(message: Message, state: FSMContext, data: dict) -> None:
+async def process_business_name(message: Message, state: FSMContext, **_kw) -> None:
     """Receive business name and create it via API."""
-    client: httpx.AsyncClient = data["api_client"]
-    user_id: str | None = data.get("user_id")
+    client = get_api_client()
+    fsm_data = await state.get_data()
+    user_id: str | None = fsm_data.get("user_id")
     business_name = message.text.strip()
 
     if not business_name or len(business_name) > 255:
@@ -148,7 +150,7 @@ async def process_business_name(message: Message, state: FSMContext, data: dict)
         )
         if resp.status_code in (200, 201):
             biz = resp.json()
-            data["business_id"] = biz["id"]
+            await state.update_data(business_id=biz["id"])
             await state.clear()
             await message.answer(
                 f"✅ Бизнес *«{business_name}»* создан!\n\n"
@@ -165,15 +167,16 @@ async def process_business_name(message: Message, state: FSMContext, data: dict)
 
 
 @router.message(Command("help"))
-async def cmd_help(message: Message) -> None:
+async def cmd_help(message: Message, **_kw) -> None:
     """Handle /help — show command list."""
     await message.answer(HELP_TEXT, parse_mode="Markdown")
 
 
 @router.message(Command("delete_my_data"))
-async def cmd_delete_my_data(message: Message, data: dict) -> None:
+async def cmd_delete_my_data(message: Message, state: FSMContext, **_kw) -> None:
     """Handle /delete_my_data — confirm deletion with inline button."""
-    user_id: str | None = data.get("user_id")
+    fsm_data = await state.get_data()
+    user_id: str | None = fsm_data.get("user_id")
     if not user_id:
         await message.answer("❌ Пользователь не найден. Попробуйте /start.")
         return
@@ -188,10 +191,11 @@ async def cmd_delete_my_data(message: Message, data: dict) -> None:
 
 
 @router.callback_query(F.data == "delete_data_confirm")
-async def on_delete_data_confirm(callback: CallbackQuery, data: dict) -> None:
+async def on_delete_data_confirm(callback: CallbackQuery, state: FSMContext, **_kw) -> None:
     """Execute cascading data deletion."""
-    client: httpx.AsyncClient = data["api_client"]
-    user_id: str | None = data.get("user_id")
+    client = get_api_client()
+    fsm_data = await state.get_data()
+    user_id: str | None = fsm_data.get("user_id")
 
     if not user_id:
         await callback.answer("Пользователь не найден", show_alert=True)
@@ -200,7 +204,6 @@ async def on_delete_data_confirm(callback: CallbackQuery, data: dict) -> None:
     try:
         resp = await client.delete(f"/users/{user_id}/data")
         if resp.status_code == 200:
-            data.pop("business_id", None)
             await callback.message.edit_text("✅ Все ваши данные удалены. Используйте /start чтобы начать заново.")
         else:
             await callback.message.edit_text(f"❌ Не удалось удалить данные. Код: {resp.status_code}")
@@ -210,6 +213,6 @@ async def on_delete_data_confirm(callback: CallbackQuery, data: dict) -> None:
 
 
 @router.callback_query(F.data == "delete_data_cancel")
-async def on_delete_data_cancel(callback: CallbackQuery) -> None:
+async def on_delete_data_cancel(callback: CallbackQuery, **_kw) -> None:
     """Cancel data deletion."""
     await callback.message.edit_text("✅ Удаление данных отменено.")

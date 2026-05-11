@@ -7,6 +7,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from loguru import logger
 
+from bot.middlewares.db import get_api_client
 from bot.keyboards.inline import category_choice_kb, confirm_operation_kb
 from bot.states.transaction import TransactionFlow
 
@@ -21,9 +22,10 @@ def _fmt_amount(amount: float) -> str:
 
 
 @router.message(Command("add"))
-async def cmd_add(message: Message, state: FSMContext, data: dict) -> None:
+async def cmd_add(message: Message, state: FSMContext, **_kw) -> None:
     """Prompt user to write a transaction in natural language."""
-    business_id = data.get("business_id")
+    fsm_data = await state.get_data()
+    business_id = fsm_data.get("business_id")
     if not business_id:
         await message.answer("❌ Сначала создайте бизнес через /start.")
         return
@@ -40,11 +42,12 @@ async def cmd_add(message: Message, state: FSMContext, data: dict) -> None:
 
 
 @router.message(TransactionFlow.waiting_for_transaction_text, F.text)
-async def process_transaction_text(message: Message, state: FSMContext, data: dict) -> None:
+async def process_transaction_text(message: Message, state: FSMContext, **_kw) -> None:
     """Parse free-text transaction via AI and handle the result."""
-    client: httpx.AsyncClient = data["api_client"]
-    business_id: str | None = data.get("business_id")
-    user_id: str | None = data.get("user_id")
+    client = get_api_client()
+    fsm_data = await state.get_data()
+    business_id: str | None = fsm_data.get("business_id")
+    user_id: str | None = fsm_data.get("user_id")
     text = message.text.strip()
 
     if not business_id or not user_id:
@@ -165,13 +168,12 @@ async def process_transaction_text(message: Message, state: FSMContext, data: di
 
 
 @router.callback_query(F.data == "confirm_op")
-async def on_confirm_op(callback: CallbackQuery, state: FSMContext, data: dict) -> None:
+async def on_confirm_op(callback: CallbackQuery, state: FSMContext, **_kw) -> None:
     """Confirm a low-confidence transaction and save it."""
-    client: httpx.AsyncClient = data["api_client"]
-    business_id: str | None = data.get("business_id")
-    user_id: str | None = data.get("user_id")
-
+    client = get_api_client()
     fsm_data = await state.get_data()
+    business_id: str | None = fsm_data.get("business_id")
+    user_id: str | None = fsm_data.get("user_id")
     tx_data = fsm_data.get("tx_data", {})
     raw_text = fsm_data.get("raw_text", "")
 
@@ -203,17 +205,18 @@ async def on_confirm_op(callback: CallbackQuery, state: FSMContext, data: dict) 
 
 
 @router.callback_query(F.data == "cancel_op")
-async def on_cancel_op(callback: CallbackQuery, state: FSMContext) -> None:
+async def on_cancel_op(callback: CallbackQuery, state: FSMContext, **_kw) -> None:
     """Cancel the pending transaction."""
     await state.clear()
     await callback.message.edit_text("❌ *Отменено*", parse_mode="Markdown")
 
 
 @router.callback_query(F.data == "edit_category")
-async def on_edit_category(callback: CallbackQuery, state: FSMContext, data: dict) -> None:
+async def on_edit_category(callback: CallbackQuery, state: FSMContext, **_kw) -> None:
     """Show category choices for the pending transaction."""
-    client: httpx.AsyncClient = data["api_client"]
-    business_id: str | None = data.get("business_id")
+    client = get_api_client()
+    fsm_data = await state.get_data()
+    business_id: str | None = fsm_data.get("business_id")
 
     if not business_id:
         await callback.answer("Бизнес не найден", show_alert=True)
@@ -243,14 +246,13 @@ async def on_edit_category(callback: CallbackQuery, state: FSMContext, data: dic
 
 
 @router.callback_query(TransactionFlow.choosing_category, F.data.startswith("cat_"))
-async def on_category_chosen(callback: CallbackQuery, state: FSMContext, data: dict) -> None:
+async def on_category_chosen(callback: CallbackQuery, state: FSMContext, **_kw) -> None:
     """Save the chosen category for the transaction, then save it."""
-    client: httpx.AsyncClient = data["api_client"]
-    business_id: str | None = data.get("business_id")
-    user_id: str | None = data.get("user_id")
-
-    category_id = callback.data.removeprefix("cat_")
+    client = get_api_client()
     fsm_data = await state.get_data()
+    business_id: str | None = fsm_data.get("business_id")
+    user_id: str | None = fsm_data.get("user_id")
+    category_id = callback.data.removeprefix("cat_")
     tx_data = fsm_data.get("tx_data", {})
     raw_text = fsm_data.get("raw_text", "")
 

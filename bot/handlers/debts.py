@@ -3,9 +3,11 @@
 import httpx
 from aiogram import F, Router
 from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from loguru import logger
 
+from bot.middlewares.db import get_api_client
 from bot.keyboards.inline import debt_actions_kb
 
 router = Router(name="debts")
@@ -17,10 +19,11 @@ def _fmt_amount(amount: float) -> str:
 
 
 @router.message(Command("debts"))
-async def cmd_debts(message: Message, data: dict) -> None:
+async def cmd_debts(message: Message, state: FSMContext, **_kw) -> None:
     """Show list of open debts."""
-    client: httpx.AsyncClient = data["api_client"]
-    business_id = data.get("business_id")
+    client = get_api_client()
+    fsm_data = await state.get_data()
+    business_id = fsm_data.get("business_id")
     if not business_id:
         await message.answer("❌ Сначала создайте бизнес через /start.")
         return
@@ -78,9 +81,9 @@ async def cmd_debts(message: Message, data: dict) -> None:
 
 
 @router.callback_query(F.data.startswith("debt_pay_"))
-async def on_debt_pay(callback: CallbackQuery, data: dict) -> None:
+async def on_debt_pay(callback: CallbackQuery, **_kw) -> None:
     """Mark a debt as paid."""
-    client: httpx.AsyncClient = data["api_client"]
+    client = get_api_client()
     debt_id = callback.data.removeprefix("debt_pay_")
 
     try:
@@ -98,9 +101,9 @@ async def on_debt_pay(callback: CallbackQuery, data: dict) -> None:
 
 
 @router.callback_query(F.data.startswith("debt_cancel_"))
-async def on_debt_cancel(callback: CallbackQuery, data: dict) -> None:
+async def on_debt_cancel(callback: CallbackQuery, **_kw) -> None:
     """Mark a debt as cancelled."""
-    client: httpx.AsyncClient = data["api_client"]
+    client = get_api_client()
     debt_id = callback.data.removeprefix("debt_cancel_")
 
     try:

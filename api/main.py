@@ -14,15 +14,11 @@ from api.routes import (
     reports,
     transactions,
 )
-from core.database import engine
-from core.models import Base
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Create all tables on startup."""
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    """Startup/shutdown — migrations are handled via Alembic separately."""
     yield
 
 
