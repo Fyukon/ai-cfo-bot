@@ -13,6 +13,7 @@ from api.routes import (
     files,
     reports,
     transactions,
+    users,
 )
 
 
@@ -46,6 +47,7 @@ app.include_router(debts.router, prefix="/api", tags=["Debts"])
 app.include_router(files.router, prefix="/api", tags=["Files"])
 app.include_router(export.router, prefix="/api", tags=["Export"])
 app.include_router(ai.router, prefix="/api", tags=["AI"])
+app.include_router(users.router, prefix="/api", tags=["Users"])
 
 
 @app.get("/api/health")
