@@ -1,11 +1,12 @@
 """/export handler — XLSX export."""
 
-import httpx
 from aiogram import F, Router
 from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
 from aiogram.types import BufferedInputFile, CallbackQuery, Message
 from loguru import logger
 
+from bot.middlewares.db import get_api_client
 from bot.keyboards.inline import export_period_kb
 
 router = Router(name="export")
@@ -21,14 +22,22 @@ async def cmd_export(message: Message, **_kw):
 
 
 @router.callback_query(F.data.startswith("export_"))
-async def handle_export(callback: CallbackQuery, api_client: httpx.AsyncClient):
+async def handle_export(callback: CallbackQuery, state: FSMContext):
     """Generate and send XLSX export."""
+    client = get_api_client()
+    fsm_data = await state.get_data()
+    business_id = fsm_data.get("business_id")
+
+    if not business_id:
+        await callback.answer("Сначала создайте бизнес через /start", show_alert=True)
+        return
+
     period = callback.data.replace("export_", "")
     await callback.answer("⏳ Готовлю отчёт...")
 
     try:
-        params = {"business_id": "current", "period": period}
-        resp = await api_client.get("/export/xlsx", params=params, timeout=30.0)
+        params = {"business_id": business_id, "period": period}
+        resp = await client.get("/export/xlsx", params=params, timeout=30.0)
         resp.raise_for_status()
 
         filename = f"отчёт_ai_cfo_{period}.xlsx"

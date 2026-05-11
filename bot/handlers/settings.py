@@ -1,23 +1,29 @@
 """/settings handler — show business settings."""
 
-import httpx
-from bot.middlewares.db import get_api_client
 from aiogram import Router
-from bot.middlewares.db import get_api_client
 from aiogram.filters import Command
-from bot.middlewares.db import get_api_client
+from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 from loguru import logger
+
+from bot.middlewares.db import get_api_client
 
 router = Router(name="settings")
 
 
 @router.message(Command("settings"))
-async def cmd_settings(message: Message, **_kw):
-    client = get_api_client()
+async def cmd_settings(message: Message, state: FSMContext, **_kw):
     """Show current business settings."""
+    client = get_api_client()
+    fsm_data = await state.get_data()
+    business_id = fsm_data.get("business_id")
+
+    if not business_id:
+        await message.answer("❌ Сначала создайте бизнес через /start.")
+        return
+
     try:
-        resp = await api_client.get("/businesses/current", params={"user_id": message.from_user.id})
+        resp = await client.get(f"/businesses/{business_id}")
         resp.raise_for_status()
         business = resp.json()
 

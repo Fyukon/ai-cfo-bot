@@ -9,6 +9,7 @@ from loguru import logger
 
 from bot.middlewares.db import get_api_client
 from bot.keyboards.inline import delete_data_confirm_kb
+from bot.keyboards.reply import main_keyboard
 from bot.states.transaction import BusinessSetup
 
 router = Router(name="start")
@@ -123,7 +124,7 @@ async def cmd_start(message: Message, state: FSMContext, **_kw) -> None:
             )
         else:
             await state.update_data(business_id=business["id"])
-            await message.answer(WELCOME_TEXT, parse_mode="Markdown")
+            await message.answer(WELCOME_TEXT, parse_mode="Markdown", reply_markup=main_keyboard())
 
     except Exception as e:
         logger.error(f"Error in /start: {e}")
@@ -157,6 +158,7 @@ async def process_business_name(message: Message, state: FSMContext, **_kw) -> N
                 "Теперь вы можете добавлять операции. "
                 "Просто напишите, например: «расход 2500 реклама»",
                 parse_mode="Markdown",
+                reply_markup=main_keyboard(),
             )
         else:
             logger.error(f"Failed to create business: {resp.status_code} {resp.text}")
