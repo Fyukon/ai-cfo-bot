@@ -66,7 +66,8 @@ async def process_transaction_text(message: Message, state: FSMContext, **_kw) -
             return
 
         parse_result = parse_resp.json()
-        parsed = parse_result.get("parsed", {})
+        # API returns flat JSON, not wrapped in {"parsed": ...}
+        parsed = parse_result if "intent" in parse_result else parse_result.get("parsed", {})
         intent = parsed.get("intent", "unknown")
         confidence = float(parsed.get("confidence", 0))
 

@@ -96,6 +96,12 @@ class LLMClient:
             }
         raise ValueError("No LLM API key configured")
 
+    def _get_model(self) -> str:
+        """Get model name — strip OpenRouter prefix for DeepSeek direct."""
+        if self.deepseek_key and self.model.startswith("deepseek/"):
+            return self.model[len("deepseek/"):]
+        return self.model
+
     def _get_base_url(self) -> str:
         if self.deepseek_key:
             return "https://api.deepseek.com/v1/chat/completions"
@@ -113,7 +119,7 @@ class LLMClient:
         base_url = self._get_base_url()
 
         payload = {
-            "model": self.model,
+            "model": self._get_model(),
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_message},
