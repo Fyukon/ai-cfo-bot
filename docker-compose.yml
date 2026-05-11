@@ -7,7 +7,7 @@ services:
     env_file:
       - .env
     environment:
-      - API_BASE_URL=http://127.0.0.1:8000
+      - API_BASE_URL=http://127.0.0.1:8000/api
       - HTTPS_PROXY=${HTTPS_PROXY:-http://127.0.0.1:10809}
       - HTTP_PROXY=${HTTP_PROXY:-http://127.0.0.1:10809}
     depends_on:
