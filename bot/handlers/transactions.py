@@ -283,3 +283,58 @@ async def on_category_chosen(callback: CallbackQuery, state: FSMContext, **_kw) 
     except Exception as e:
         logger.error(f"Save with category error: {e}")
         await callback.message.edit_text("❌ Ошибка при сохранении.")
+
+
+# ── /ai command ──────────────────────────────────
+
+
+@router.message(Command("ai"))
+async def cmd_ai(message: Message, state: FSMContext, **_kw) -> None:
+    """Handle /ai — run AI analysis on finances."""
+    client = get_api_client()
+    fsm_data = await state.get_data()
+    business_id = fsm_data.get("business_id")
+
+    if not business_id:
+        await message.answer("❌ Сначала создайте бизнес через /start.")
+        return
+
+    await message.answer("🤖 *Запускаю AI-анализ...*", parse_mode="Markdown")
+
+    try:
+        resp = await client.post("/ai/generate-report", json={
+            "business_id": business_id, "period": "month"
+        })
+        if resp.status_code != 200:
+            await message.answer("❌ Не удалось сгенерировать AI-отчёт.")
+            return
+
+        data = resp.json()
+        summary = data.get("summary", {})
+        ai_text = data.get("ai_commentary", "")
+
+        inc = float(summary.get("income_total", 0))
+        exp = float(summary.get("expense_total", 0))
+        profit = float(summary.get("profit", 0))
+
+        def _fmt_amount(a: float) -> str:
+            return f"{a:,.0f} ₽".replace(",", " ")
+
+        lines = [
+            "🤖 *AI-анализ за месяц*",
+            "",
+            f"📈 Доход: *{_fmt_amount(inc)}*",
+            f"📉 Расход: *{_fmt_amount(exp)}*",
+            f"💰 Прибыль: *{_fmt_amount(profit)}*",
+            "",
+        ]
+        if ai_text:
+            lines.append(f"💡 *Комментарий:*\n{ai_text}")
+        else:
+            lines.append("💡 Не удалось сгенерировать комментарий.")
+
+        await message.answer("\n".join(lines), parse_mode="Markdown")
+
+    except Exception as e:
+        logger.error(f"/ai command error: {e}")
+        await message.answer("❌ Ошибка AI-анализа.")

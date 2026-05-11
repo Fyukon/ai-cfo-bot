@@ -18,13 +18,26 @@ HELP_HINT = (
     "• «доход 5000 продажа»\n"
     "• «долг 10000 от ИП Иванов»\n"
     "• «отчёт за месяц»\n"
-    "• «кто мне должен?»"
+    "• «сколько потратил на рекламу?»\n"
+    "• «сравни с прошлым месяцем»\n"
+    "• «есть аномалии?»"
 )
 
 
 def _fmt_amount(amount: float) -> str:
     """Format amount with thousand separators and ₽ sign."""
     return f"{amount:,.0f} ₽".replace(",", " ")
+
+
+def _fmt_delta(delta: dict) -> str:
+    """Format delta with arrow."""
+    amt = delta["amount"]
+    pct = delta["percent"]
+    if amt > 0:
+        return f"📈 +{_fmt_amount(amt)} (+{pct}%)"
+    elif amt < 0:
+        return f"📉 {_fmt_amount(amt)} ({pct}%)"
+    return "0 (без изменений)"
 
 
 # ── Keyboard button handlers (must be before catch-all) ─────────
@@ -145,11 +158,17 @@ async def handle_any_text(message: Message, state: FSMContext, **_kw) -> None:
     elif intent == "create_debt":
         await _handle_create_debt(message, client, parsed, business_id)
     elif intent in ("ask_report", "ask_summary"):
-        await _handle_ask_report(message, client, business_id)
+        await _handle_ask_report(message, client, business_id, parsed)
     elif intent == "ask_debts":
         await _handle_ask_debts(message, client, business_id)
     elif intent == "edit_last_transaction":
         await _handle_edit_last(message, client, business_id)
+    elif intent == "ask_question":
+        await _handle_ask_question(message, client, business_id, parsed)
+    elif intent == "compare_periods":
+        await _handle_compare_periods(message, client, business_id, parsed)
+    elif intent == "anomaly_check":
+        await _handle_anomaly_check(message, client, business_id)
     else:
         await message.answer(HELP_HINT)
 
@@ -255,8 +274,9 @@ async def _handle_create_debt(message: Message, client: httpx.AsyncClient, parse
         await message.answer("❌ Ошибка при создании долга.")
 
 
-async def _handle_ask_report(message: Message, client: httpx.AsyncClient, business_id: str) -> None:
-    await _fetch_and_send_report(message, client, business_id, "month")
+async def _handle_ask_report(message: Message, client: httpx.AsyncClient, business_id: str, parsed: dict = None) -> None:
+    period = (parsed or {}).get("period_hint") or "month"
+    await _fetch_and_send_report(message, client, business_id, period)
 
 
 async def _handle_ask_debts(message: Message, client: httpx.AsyncClient, business_id: str) -> None:
@@ -301,3 +321,80 @@ async def _handle_edit_last(message: Message, client: httpx.AsyncClient, busines
     except Exception as e:
         logger.error(f"Edit last tx error: {e}")
         await message.answer("❌ Ошибка загрузки.")
+
+
+async def _handle_ask_question(message: Message, client: httpx.AsyncClient, business_id: str, parsed: dict) -> None:
+    """Handle free-form financial questions via AI."""
+    question = parsed.get("question") or message.text
+
+    await message.answer("🤔 *Анализирую данные...*", parse_mode="Markdown")
+
+    try:
+        resp = await client.post("/ai/ask-question", json={
+            "business_id": business_id,
+            "question": question,
+        })
+        if resp.status_code == 200:
+            data = resp.json()
+            answer = data.get("answer", "Не удалось проанализировать.")
+            await message.answer(f"💡 *Ответ:*\n{answer}", parse_mode="Markdown")
+        else:
+            await message.answer("❌ Не удалось получить ответ. Попробуйте позже.")
+    except Exception as e:
+        logger.error(f"Ask question error: {e}")
+        await message.answer("❌ Ошибка при анализе.")
+
+
+async def _handle_compare_periods(message: Message, client: httpx.AsyncClient, business_id: str, parsed: dict) -> None:
+    """Handle period comparison request."""
+    period = parsed.get("period_hint") or "month"
+
+    try:
+        resp = await client.get("/ai/compare", params={"business_id": business_id, "period": period})
+        if resp.status_code != 200:
+            await message.answer("❌ Не удалось сравнить периоды.")
+            return
+
+        data = resp.json()
+        cur = data["current"]
+        prev = data["previous"]
+        delta = data["delta"]
+
+        lines = [
+            f"📊 *Сравнение: этот месяц vs прошлый*",
+            "",
+            f"📈 Доход: {_fmt_amount(cur['income'])} → {_fmt_delta(delta['income'])}",
+            f"📉 Расход: {_fmt_amount(cur['expense'])} → {_fmt_delta(delta['expense'])}",
+            f"💰 Прибыль: {_fmt_amount(cur['profit'])} → {_fmt_delta(delta['profit'])}",
+        ]
+        await message.answer("\n".join(lines), parse_mode="Markdown")
+    except Exception as e:
+        logger.error(f"Compare periods error: {e}")
+        await message.answer("❌ Ошибка сравнения периодов.")
+
+
+async def _handle_anomaly_check(message: Message, client: httpx.AsyncClient, business_id: str) -> None:
+    """Check for financial anomalies."""
+    await message.answer("🔍 *Ищу аномалии...*", parse_mode="Markdown")
+
+    try:
+        resp = await client.get("/ai/anomalies", params={"business_id": business_id})
+        if resp.status_code != 200:
+            await message.answer("❌ Не удалось проверить аномалии.")
+            return
+
+        data = resp.json()
+        anomalies = data.get("anomalies", [])
+
+        if not anomalies:
+            await message.answer("✅ Аномалий не обнаружено. Всё в пределах нормы.")
+            return
+
+        lines = [f"⚠️ *Найдено аномалий: {len(anomalies)}*", ""]
+        for a in anomalies[:5]:
+            lines.append(f"• {a['message']}")
+
+        await message.answer("\n".join(lines), parse_mode="Markdown")
+    except Exception as e:
+        logger.error(f"Anomaly check error: {e}")
+        await message.answer("❌ Ошибка при проверке аномалий.")

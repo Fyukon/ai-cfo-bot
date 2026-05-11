@@ -10,7 +10,7 @@ from uuid import UUID
 import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
-from sqlalchemy import func, select
+from sqlalchemy import func, select, case
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.models import (
@@ -393,6 +393,172 @@ async def get_recent_transactions(
         }
         for tx in transactions
     ]
+
+
+# ──────────────────────────────────────────────
+# Period comparison
+# ──────────────────────────────────────────────
+
+
+async def compare_periods(
+    db: AsyncSession,
+    business_id: UUID,
+    period: str = "month",
+    periods_back: int = 1,
+) -> dict[str, Any]:
+    """Compare current period with previous period. Returns deltas."""
+    start_current, end_current = await get_period_dates(period)
+
+    # Previous period
+    if period == "day":
+        start_prev = start_current - timedelta(days=1)
+        end_prev = start_prev
+    elif period == "week":
+        start_prev = start_current - timedelta(days=7)
+        end_prev = end_current - timedelta(days=7)
+    elif period == "month":
+        start_prev = (start_current.replace(day=1) - timedelta(days=1)).replace(day=1)
+        end_prev = start_current - timedelta(days=1)
+
+    current = await _period_totals(db, business_id, start_current, end_current)
+    previous = await _period_totals(db, business_id, start_prev, end_prev)
+
+    def _delta(curr: float, prev: float) -> dict:
+        diff = curr - prev
+        pct = round((diff / prev) * 100, 1) if prev != 0 else 0
+        return {"amount": round(diff, 2), "percent": pct}
+
+    income_curr, expense_curr = current
+    income_prev, expense_prev = previous
+    profit_curr = income_curr - expense_curr
+    profit_prev = income_prev - expense_prev
+
+    return {
+        "period": period,
+        "current": {"start": start_current.isoformat(), "end": end_current.isoformat(),
+                     "income": round(income_curr, 2), "expense": round(expense_curr, 2),
+                     "profit": round(profit_curr, 2)},
+        "previous": {"start": start_prev.isoformat(), "end": end_prev.isoformat(),
+                      "income": round(income_prev, 2), "expense": round(expense_prev, 2),
+                      "profit": round(profit_prev, 2)},
+        "delta": {
+            "income": _delta(income_curr, income_prev),
+            "expense": _delta(expense_curr, expense_prev),
+            "profit": _delta(profit_curr, profit_prev),
+        },
+    }
+
+
+async def _period_totals(
+    db: AsyncSession, business_id: UUID, start: date, end: date
+) -> tuple[float, float]:
+    """Get income and expense totals for a date range."""
+    income_result = await db.execute(
+        select(func.coalesce(func.sum(Transaction.amount), 0)).where(
+            Transaction.business_id == business_id,
+            Transaction.type == "income", Transaction.status == "confirmed",
+            Transaction.transaction_date >= start, Transaction.transaction_date <= end))
+    expense_result = await db.execute(
+        select(func.coalesce(func.sum(Transaction.amount), 0)).where(
+            Transaction.business_id == business_id,
+            Transaction.type == "expense", Transaction.status == "confirmed",
+            Transaction.transaction_date >= start, Transaction.transaction_date <= end))
+    return float(income_result.scalar() or 0), float(expense_result.scalar() or 0)
+
+
+def _fmt(val: float) -> str:
+    return f"{val:,.0f} ₽".replace(",", " ")
+
+
+# ──────────────────────────────────────────────
+# Anomaly detection
+# ──────────────────────────────────────────────
+
+
+async def detect_anomalies(
+    db: AsyncSession,
+    business_id: UUID,
+) -> dict[str, Any]:
+    """Detect financial anomalies: category spikes, unusual amounts, margin drops."""
+    anomalies: list[dict] = []
+
+    # 1. Category spikes: compare current month vs last month
+    today = date.today()
+    start_curr = today.replace(day=1)
+    start_prev = (start_curr - timedelta(days=1)).replace(day=1)
+    end_prev = start_curr - timedelta(days=1)
+
+    # Per-category expense comparison
+    cat_result = await db.execute(
+        select(Category.name, Category.type,
+               func.coalesce(func.sum(
+                   case((Transaction.transaction_date >= start_curr, Transaction.amount), else_=0)), 0).label("curr"),
+               func.coalesce(func.sum(
+                   case((Transaction.transaction_date < start_curr, Transaction.amount), else_=0)), 0).label("prev"))
+        .join(Transaction, Transaction.category_id == Category.id)
+        .where(Transaction.business_id == business_id, Transaction.status == "confirmed",
+               Transaction.transaction_date >= start_prev)
+        .group_by(Category.name, Category.type)
+        .having(func.sum(Transaction.amount) > 0))
+
+    for row in cat_result:
+        curr, prev = float(row.curr), float(row.prev)
+        if prev > 0 and curr > 0:
+            change_pct = ((curr - prev) / prev) * 100
+            if change_pct > 30:
+                anomalies.append({
+                    "type": "category_spike",
+                    "category": row.name,
+                    "category_type": row.type,
+                    "current_month": round(curr, 2),
+                    "previous_month": round(prev, 2),
+                    "change_pct": round(change_pct, 1),
+                    "message": f"Расходы на «{row.name}» выросли на {change_pct:.0f}% по сравнению с прошлым месяцем ({_fmt(prev)} → {_fmt(curr)})",
+                })
+
+    # 2. Unusually large single expenses (> 3x average for that category)
+    avg_result = await db.execute(
+        select(Category.name, func.avg(Transaction.amount), func.max(Transaction.amount))
+        .join(Transaction, Transaction.category_id == Category.id)
+        .where(Transaction.business_id == business_id, Transaction.type == "expense",
+               Transaction.status == "confirmed")
+        .group_by(Category.name))
+
+    for row in avg_result:
+        avg_amt = float(row[1] or 0)
+        max_amt = float(row[2] or 0)
+        if avg_amt > 0 and max_amt > avg_amt * 3:
+            anomalies.append({
+                "type": "unusual_amount",
+                "category": row.name,
+                "max_amount": round(max_amt, 2),
+                "avg_amount": round(avg_amt, 2),
+                "message": f"В категории «{row.name}» есть нетипично крупный расход: {_fmt(max_amt)} (средний: {_fmt(avg_amt)})",
+            })
+
+    # 3. Margin drop: profit margin negative or below 10%
+    start_month, end_month = await get_period_dates("month")
+    inc, exp = await _period_totals(db, business_id, start_month, end_month)
+    if inc > 0:
+        margin = ((inc - exp) / inc) * 100
+        if margin < 10:
+            anomalies.append({
+                "type": "margin_warning",
+                "margin_pct": round(margin, 1),
+                "income": round(inc, 2),
+                "expense": round(exp, 2),
+                "message": f"Маржинальность низкая: {margin:.1f}%. Доход: {_fmt(inc)}, расход: {_fmt(exp)}. Проверьте, не растут ли издержки.",
+            })
+
+    return {
+        "anomalies": anomalies,
+        "count": len(anomalies),
+        "checked_at": today.isoformat(),
+    }
+
+
+def _fmt(val: float) -> str:
+    return f"{val:,.0f} ₽".replace(",", " ")
 
 
 # ──────────────────────────────────────────────

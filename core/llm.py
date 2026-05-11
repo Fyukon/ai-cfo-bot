@@ -26,7 +26,7 @@ SYSTEM_PROMPT_PARSE = """Ты парсер финансовых сообщени
 
 Схема ответа:
 {
-  "intent": "create_transaction" | "create_debt" | "ask_report" | "ask_debts" | "edit_last_transaction" | "unknown",
+  "intent": "create_transaction" | "create_debt" | "ask_report" | "ask_debts" | "ask_question" | "edit_last_transaction" | "compare_periods" | "anomaly_check" | "unknown",
   "type": "income" | "expense" | null,
   "amount": число или null,
   "currency": "RUB",
@@ -37,7 +37,10 @@ SYSTEM_PROMPT_PARSE = """Ты парсер финансовых сообщени
   "confidence": число от 0 до 1,
   "needs_confirmation": true/false,
   "direction": "client_owes_us" | "we_owe_client" | null,
-  "due_date": "YYYY-MM-DD или null"
+  "due_date": "YYYY-MM-DD или null",
+  "question": "текст вопроса или null",
+  "category_filter": "категория для фильтрации или null",
+  "period_hint": "day" | "week" | "month" | null
 }
 
 Правила:
@@ -55,7 +58,10 @@ SYSTEM_PROMPT_PARSE = """Ты парсер финансовых сообщени
 - "я должен", "нужно оплатить", "задолжал" → intent = "create_debt", direction = "we_owe_client".
 - "сколько заработал", "прибыль", "отчёт", "покажи доходы" → intent = "ask_report".
 - "долги", "кто должен" → intent = "ask_debts".
-- "исправь", "нет, это", "поменяй категорию" → intent = "edit_last_transaction"."""
+- "исправь", "нет, это", "поменяй категорию" → intent = "edit_last_transaction".
+- Вопросы "сколько я потратил на...", "какой клиент принёс...", "почему расходы...", "что с рекламой..." → intent = "ask_question", заполни поле question текстом вопроса, а category_filter названием категории если она упомянута.
+- "сравни март и апрель", "что изменилось за месяц", "динамика" → intent = "compare_periods".
+- "аномалии", "что не так", "странные расходы", "резко выросло" → intent = "anomaly_check"."""
 
 SYSTEM_PROMPT_REPORT = """Ты финансовый ассистент малого бизнеса.
 Твоя задача — написать короткий (3-5 предложений) операционный комментарий к финансовому отчёту.
@@ -66,6 +72,18 @@ SYSTEM_PROMPT_REPORT = """Ты финансовый ассистент мало�
 Не используй слова "инвестиции", "акции", "облигации", "криптовалюта".
 Используй знак ₽ для рублей.
 Формат: просто текст, без JSON."""
+
+SYSTEM_PROMPT_QA = """Ты финансовый ассистент малого бизнеса. Твоя задача — ответить на вопрос владельца бизнеса, используя предоставленные финансовые данные.
+
+Правила:
+- Используй ТОЛЬКО данные, которые тебе предоставлены в контексте.
+- НЕ выдумывай цифры. Если данных недостаточно — скажи об этом.
+- НЕ давай инвестиционных рекомендаций. НЕ давай налоговых советов. НЕ давай юридических консультаций.
+- Пиши на русском языке, деловым тоном, коротко (2-5 предложений).
+- Используй знак ₽ для рублей.
+- Не используй слова "инвестиции", "акции", "облигации", "криптовалюта".
+
+Формат ответа: просто текст, без JSON."""
 
 # ──────────────────────────────────────────────
 # LLM Client
@@ -171,6 +189,36 @@ class LLMClient:
         except Exception as e:
             logger.error(f"LLM classify error: {e}")
             return {"type": "expense", "category_hint": "uncategorized", "confidence": 0.3}
+
+    async def ask_question(self, question: str, context: dict[str, Any]) -> str:
+        """Answer a free-form financial question using data context."""
+        ctx_text = json.dumps(context, ensure_ascii=False, default=str)
+        prompt = f"Данные бизнеса:\n{ctx_text}\n\nВопрос: {question}"
+        try:
+            return await self._call(
+                SYSTEM_PROMPT_QA, prompt, temperature=0.3, max_tokens=600
+            )
+        except Exception as e:
+            logger.error(f"LLM QA error: {e}")
+            return "Не удалось проанализировать данные. Попробуйте позже."
+
+    async def suggest_category(
+        self, description: str, amount: Decimal, existing_categories: list[str]
+    ) -> dict[str, Any]:
+        """Suggest a category for a transaction based on existing ones."""
+        cats = ", ".join(existing_categories) if existing_categories else "нет категорий"
+        prompt = (
+            f"Выбери лучшую категорию из существующих (или предложи новую) для операции:\n"
+            f"Описание: {description}\nСумма: {amount}\n"
+            f"Существующие категории: {cats}\n\n"
+            f"Верни JSON: {{\"category\": \"название\", \"is_new\": true/false, \"confidence\": 0.0-1.0}}"
+        )
+        try:
+            raw = await self._call(SYSTEM_PROMPT_PARSE, prompt, temperature=0.0, max_tokens=200)
+            return self._extract_json(raw)
+        except Exception as e:
+            logger.error(f"LLM suggest_category error: {e}")
+            return {"category": "uncategorized", "is_new": False, "confidence": 0.3}
 
     @staticmethod
     def _extract_json(text: str) -> dict[str, Any]:
