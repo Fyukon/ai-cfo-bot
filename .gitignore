@@ -39,3 +39,4 @@ Thumbs.db
 
 # Alembic
 migrations/versions/*.pyc
+.env
