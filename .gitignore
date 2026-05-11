@@ -1,0 +1,41 @@
+# AI CFO Bot — Telegram AI-финансовый помощник для малого бизнеса
+# ================================================================
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# Environment
+.env
+.env.local
+.env.production
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Docker
+docker-compose.override.yml
+
+# Uploads
+uploads/
+*.csv
+*.xlsx
+!tests/fixtures/*.csv
+!tests/fixtures/*.xlsx
+
+# Logs
+*.log
+logs/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Alembic
+migrations/versions/*.pyc
