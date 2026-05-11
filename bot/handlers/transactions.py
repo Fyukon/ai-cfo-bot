@@ -119,14 +119,14 @@ async def process_transaction_text(message: Message, state: FSMContext, **_kw) -
                     "type": tx_type,
                     "amount": str(amount),
                     "counterparty_name": counterparty or None,
-                    "transaction_date": tx_date or None,
+                    "transaction_date": tx_date or message.date.strftime("%Y-%m-%d"),
                     "comment": comment or None,
                     "source": "manual_text",
                     "raw_text": text,
                     "ai_confidence": confidence,
                 }
                 # Remove None values that don't have defaults
-                body = {k: v for k, v in body.items() if v is not None or k in ("type", "amount", "source")}
+                body = {k: v for k, v in body.items() if v is not None or k in ("type", "amount", "source", "transaction_date")}
 
                 save_resp = await client.post(
                     "/transactions",
@@ -150,7 +150,7 @@ async def process_transaction_text(message: Message, state: FSMContext, **_kw) -
                 "type": tx_type,
                 "amount": str(amount),
                 "counterparty_name": counterparty or None,
-                "transaction_date": tx_date or None,
+                "transaction_date": tx_date or message.date.strftime("%Y-%m-%d"),
                 "comment": comment or None,
                 "ai_confidence": confidence,
             })
@@ -187,7 +187,7 @@ async def on_confirm_op(callback: CallbackQuery, state: FSMContext, **_kw) -> No
             "source": "manual_text",
             "raw_text": raw_text,
         }
-        body = {k: v for k, v in body.items() if v is not None or k in ("type", "amount", "source")}
+        body = {k: v for k, v in body.items() if v is not None or k in ("type", "amount", "source", "transaction_date")}
 
         save_resp = await client.post(
             "/transactions",
@@ -267,7 +267,7 @@ async def on_category_chosen(callback: CallbackQuery, state: FSMContext, **_kw) 
             "source": "manual_text",
             "raw_text": raw_text,
         }
-        body = {k: v for k, v in body.items() if v is not None or k in ("type", "amount", "source")}
+        body = {k: v for k, v in body.items() if v is not None or k in ("type", "amount", "source", "transaction_date")}
 
         save_resp = await client.post(
             "/transactions",

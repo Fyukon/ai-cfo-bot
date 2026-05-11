@@ -4,6 +4,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.deps import get_current_business, get_db
@@ -82,3 +83,26 @@ async def get_business(
         timezone=business.timezone,
         created_at=business.created_at.isoformat() if business.created_at else None,
     )
+
+
+@router.get("/businesses")
+async def list_businesses(
+    user_id: UUID,
+    db: AsyncSession = Depends(get_db),
+):
+    """List all businesses for a given user."""
+    result = await db.execute(
+        select(Business).where(Business.owner_user_id == user_id)
+    )
+    businesses = result.scalars().all()
+    return [
+        BusinessResponse(
+            id=str(b.id),
+            owner_user_id=str(b.owner_user_id),
+            name=b.name,
+            currency=b.currency,
+            timezone=b.timezone,
+            created_at=b.created_at.isoformat() if b.created_at else None,
+        )
+        for b in businesses
+    ]
