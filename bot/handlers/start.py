@@ -1,4 +1,4 @@
-"""/start, /help, /delete_my_data handlers and business setup FSM."""
+"""/start, /help, /delete_my_data handlers and business setup FSM with token gate."""
 
 import httpx
 from aiogram import F, Router
@@ -18,6 +18,13 @@ DISCLAIMER = (
     "⚠️ Бот помогает вести управленческий учет и анализировать операции. "
     "Он не является бухгалтером, налоговым консультантом, инвестиционным "
     "советником или банком. Финальные решения пользователь принимает самостоятельно."
+)
+
+TOKEN_REQUEST_TEXT = (
+    "🔐 *Доступ к боту — по токену.*\n\n"
+    "Введите токен доступа, полученный от администратора.\n"
+    "Формат: `aicfo-XXXXXXXX`\n\n"
+    "Если у вас нет токена — обратитесь к @alseky."
 )
 
 WELCOME_TEXT = (
@@ -71,7 +78,6 @@ async def _get_or_create_user(client: httpx.AsyncClient, telegram_id: int, usern
     if resp.status_code == 200:
         return resp.json()
 
-    # Create new user
     create_resp = await client.post("/users", json={
         "telegram_id": telegram_id,
         "username": username,
@@ -90,16 +96,34 @@ async def _get_business(client: httpx.AsyncClient, user_id: str) -> dict | None:
     if resp.status_code != 200:
         return None
     data = resp.json()
-    # Handle both list and paginated response shapes
     if isinstance(data, list):
         return data[0] if data else None
     items = data.get("items", [])
     return items[0] if items else None
 
 
+async def _validate_token(client: httpx.AsyncClient, code: str, telegram_id: int) -> tuple[bool, str]:
+    """Validate a token. Returns (is_valid, message)."""
+    try:
+        resp = await client.post("/auth/validate-token", json={
+            "code": code.strip(),
+            "telegram_id": telegram_id,
+        })
+        if resp.status_code == 200:
+            data = resp.json()
+            return data.get("valid", False), data.get("message", "Ошибка проверки.")
+        return False, "Ошибка сервера. Попробуйте позже."
+    except Exception as e:
+        logger.error(f"Token validation error: {e}")
+        return False, "Ошибка соединения. Попробуйте позже."
+
+
+# ── /start ─────────────────────────────────────
+
+
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext, **_kw) -> None:
-    """Handle /start — register user, find/create business, show welcome."""
+    """Handle /start — register user, check token, find/create business."""
     client = get_api_client()
     telegram_id: int = message.from_user.id
     username: str | None = message.from_user.username
@@ -114,21 +138,48 @@ async def cmd_start(message: Message, state: FSMContext, **_kw) -> None:
 
         business = await _get_business(client, user_id)
 
-        if business is None:
-            await state.update_data(business_id=None)
-            await state.set_state(BusinessSetup.waiting_for_business_name)
-            await message.answer(
-                f"{WELCOME_TEXT}\n\n"
-                "🏢 У вас пока нет бизнеса. *Как называется ваш бизнес?*",
-                parse_mode="Markdown",
-            )
-        else:
+        if business is not None:
+            # Return user: skip token, go straight to business
             await state.update_data(business_id=business["id"])
             await message.answer(WELCOME_TEXT, parse_mode="Markdown", reply_markup=main_keyboard())
+            return
+
+        # New user: request token
+        await state.update_data(business_id=None)
+        await state.set_state(BusinessSetup.waiting_for_token)
+        await message.answer(TOKEN_REQUEST_TEXT, parse_mode="Markdown")
 
     except Exception as e:
         logger.error(f"Error in /start: {e}")
         await message.answer("❌ Произошла ошибка при запуске. Попробуйте позже.")
+
+
+# ── Token input ─────────────────────────────────
+
+
+@router.message(BusinessSetup.waiting_for_token, F.text)
+async def process_token(message: Message, state: FSMContext, **_kw) -> None:
+    """Receive and validate access token."""
+    client = get_api_client()
+    token_code = message.text.strip()
+    telegram_id: int = message.from_user.id
+
+    if not token_code or len(token_code) < 6:
+        await message.answer("❌ Введите корректный токен (формат: `aicfo-XXXXXXXX`).", parse_mode="Markdown")
+        return
+
+    valid, msg = await _validate_token(client, token_code, telegram_id)
+
+    if not valid:
+        await message.answer(f"{msg}\n\nПопробуйте другой токен или напишите /start заново.")
+        return
+
+    # Token valid → proceed to business creation
+    await message.answer(f"{msg}\n\n🏢 *Как называется ваш бизнес?*", parse_mode="Markdown")
+    await state.set_state(BusinessSetup.waiting_for_business_name)
+
+
+# ── Business name input ─────────────────────────
 
 
 @router.message(BusinessSetup.waiting_for_business_name, F.text)
@@ -168,10 +219,16 @@ async def process_business_name(message: Message, state: FSMContext, **_kw) -> N
         await message.answer("❌ Произошла ошибка. Попробуйте позже.")
 
 
+# ── /help ──────────────────────────────────────
+
+
 @router.message(Command("help"))
 async def cmd_help(message: Message, **_kw) -> None:
     """Handle /help — show command list."""
     await message.answer(HELP_TEXT, parse_mode="Markdown")
+
+
+# ── /delete_my_data ────────────────────────────
 
 
 @router.message(Command("delete_my_data"))

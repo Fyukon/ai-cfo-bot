@@ -384,3 +384,64 @@ class AIProcessingLog(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+# ──────────────────────────────────────────────
+# AccessToken + TokenUsage
+# ──────────────────────────────────────────────
+
+class AccessToken(Base):
+    """One-time or multi-use access token for user registration."""
+
+    __tablename__ = "access_tokens"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=new_uuid
+    )
+    code: Mapped[str] = mapped_column(
+        String(64), unique=True, nullable=False, index=True
+    )
+    label: Mapped[str | None] = mapped_column(
+        String(255), nullable=True, doc="Human-readable note (e.g. 'Клиент Иван, тариф Базовый')"
+    )
+    max_uses: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, doc="NULL = unlimited"
+    )
+    uses: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    is_active: Mapped[bool] = mapped_column(default=True)
+    created_by_admin_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    usages: Mapped[list["TokenUsage"]] = relationship(back_populates="token")
+
+
+class TokenUsage(Base):
+    """Tracks which user activated which token."""
+
+    __tablename__ = "token_usages"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=new_uuid
+    )
+    token_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("access_tokens.id"), nullable=False, index=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id"), nullable=False, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    token: Mapped["AccessToken"] = relationship(back_populates="usages")
+
+    __table_args__ = (
+        UniqueConstraint("token_id", "user_id", name="uq_token_user"),
+    )

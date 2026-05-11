@@ -22,6 +22,7 @@ class TransactionFlow(StatesGroup):
 class BusinessSetup(StatesGroup):
     """States for business onboarding."""
 
+    waiting_for_token = State()
     waiting_for_business_name = State()
 
 

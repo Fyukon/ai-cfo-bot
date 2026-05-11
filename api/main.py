@@ -12,6 +12,7 @@ from api.routes import (
     export,
     files,
     reports,
+    tokens,
     transactions,
     users,
 )
@@ -48,6 +49,7 @@ app.include_router(files.router, prefix="/api", tags=["Files"])
 app.include_router(export.router, prefix="/api", tags=["Export"])
 app.include_router(ai.router, prefix="/api", tags=["AI"])
 app.include_router(users.router, prefix="/api", tags=["Users"])
+app.include_router(tokens.router, prefix="/api", tags=["Tokens"])
 
 
 @app.get("/api/health")
