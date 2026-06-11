@@ -2,7 +2,7 @@
 
 import httpx
 from aiogram import F, Router
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import Command, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from loguru import logger
@@ -11,6 +11,7 @@ from bot.middlewares.db import get_api_client
 from bot.keyboards.inline import delete_data_confirm_kb
 from bot.keyboards.reply import main_keyboard
 from bot.states.transaction import BusinessSetup
+from bot.utils import get_client, md_escape
 
 router = Router(name="start")
 
@@ -35,12 +36,14 @@ WELCOME_TEXT = (
     "/day — отчёт за день\n"
     "/week — отчёт за неделю\n"
     "/month — отчёт за месяц\n"
+    "/transactions — список операций\n"
     "/debts — список долгов\n"
     "/categories — категории\n"
     "/export — экспорт в Excel\n"
     "/upload — загрузить выписку\n"
     "/ai — AI-анализ финансов\n"
     "/settings — настройки бизнеса\n"
+    "/cancel — отменить действие\n"
     "/help — справка\n\n"
     f"{DISCLAIMER}"
 )
@@ -55,12 +58,14 @@ HELP_TEXT = (
     "/week — отчёт за неделю\n"
     "/month — отчёт за месяц\n"
     "/report — сводный отчёт (месяц)\n"
+    "/transactions — последние операции\n"
     "/debts — список открытых долгов\n"
     "/categories — управление категориями\n"
     "/export — экспорт транзакций в Excel\n"
     "/upload — загрузить CSV/XLSX выписку\n"
     "/ai — AI-комментарий по финансам\n"
     "/settings — информация о бизнесе\n"
+    "/cancel — отменить текущее действие\n"
     "/delete_my_data — удалить все мои данные\n"
     "/help — эта справка\n\n"
     "✍️ *Примеры сообщений:*\n"
@@ -73,7 +78,6 @@ HELP_TEXT = (
 
 
 async def _get_or_create_user(client: httpx.AsyncClient, telegram_id: int, username: str | None, full_name: str | None) -> dict:
-    """Find user by telegram_id or create a new one. Returns user dict."""
     resp = await client.get(f"/users/by-telegram/{telegram_id}")
     if resp.status_code == 200:
         return resp.json()
@@ -91,7 +95,6 @@ async def _get_or_create_user(client: httpx.AsyncClient, telegram_id: int, usern
 
 
 async def _get_business(client: httpx.AsyncClient, user_id: str) -> dict | None:
-    """Get the first business for a user, or None."""
     resp = await client.get("/businesses", params={"user_id": user_id})
     if resp.status_code != 200:
         return None
@@ -103,7 +106,6 @@ async def _get_business(client: httpx.AsyncClient, user_id: str) -> dict | None:
 
 
 async def _validate_token(client: httpx.AsyncClient, code: str, telegram_id: int) -> tuple[bool, str]:
-    """Validate a token. Returns (is_valid, message)."""
     try:
         resp = await client.post("/auth/validate-token", json={
             "code": code.strip(),
@@ -118,13 +120,9 @@ async def _validate_token(client: httpx.AsyncClient, code: str, telegram_id: int
         return False, "Ошибка соединения. Попробуйте позже."
 
 
-# ── /start ─────────────────────────────────────
-
-
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext, **_kw) -> None:
-    """Handle /start — register user, check token, find/create business."""
-    client = get_api_client()
+    client = get_client()
     telegram_id: int = message.from_user.id
     username: str | None = message.from_user.username
     full_name: str | None = message.from_user.full_name
@@ -139,12 +137,10 @@ async def cmd_start(message: Message, state: FSMContext, **_kw) -> None:
         business = await _get_business(client, user_id)
 
         if business is not None:
-            # Return user: skip token, go straight to business
             await state.update_data(business_id=business["id"])
             await message.answer(WELCOME_TEXT, parse_mode="Markdown", reply_markup=main_keyboard())
             return
 
-        # New user: request token
         await state.update_data(business_id=None)
         await state.set_state(BusinessSetup.waiting_for_token)
         await message.answer(TOKEN_REQUEST_TEXT, parse_mode="Markdown")
@@ -154,13 +150,9 @@ async def cmd_start(message: Message, state: FSMContext, **_kw) -> None:
         await message.answer("❌ Произошла ошибка при запуске. Попробуйте позже.")
 
 
-# ── Token input ─────────────────────────────────
-
-
 @router.message(BusinessSetup.waiting_for_token, F.text)
 async def process_token(message: Message, state: FSMContext, **_kw) -> None:
-    """Receive and validate access token."""
-    client = get_api_client()
+    client = get_client()
     token_code = message.text.strip()
     telegram_id: int = message.from_user.id
 
@@ -174,18 +166,13 @@ async def process_token(message: Message, state: FSMContext, **_kw) -> None:
         await message.answer(f"{msg}\n\nПопробуйте другой токен или напишите /start заново.")
         return
 
-    # Token valid → proceed to business creation
     await message.answer(f"{msg}\n\n🏢 *Как называется ваш бизнес?*", parse_mode="Markdown")
     await state.set_state(BusinessSetup.waiting_for_business_name)
 
 
-# ── Business name input ─────────────────────────
-
-
 @router.message(BusinessSetup.waiting_for_business_name, F.text)
 async def process_business_name(message: Message, state: FSMContext, **_kw) -> None:
-    """Receive business name and create it via API."""
-    client = get_api_client()
+    client = get_client()
     fsm_data = await state.get_data()
     user_id: str | None = fsm_data.get("user_id")
     business_name = message.text.strip()
@@ -205,7 +192,7 @@ async def process_business_name(message: Message, state: FSMContext, **_kw) -> N
             await state.update_data(business_id=biz["id"])
             await state.clear()
             await message.answer(
-                f"✅ Бизнес *«{business_name}»* создан!\n\n"
+                f"✅ Бизнес *«{md_escape(business_name)}»* создан!\n\n"
                 "Теперь вы можете добавлять операции. "
                 "Просто напишите, например: «расход 2500 реклама»",
                 parse_mode="Markdown",
@@ -219,21 +206,13 @@ async def process_business_name(message: Message, state: FSMContext, **_kw) -> N
         await message.answer("❌ Произошла ошибка. Попробуйте позже.")
 
 
-# ── /help ──────────────────────────────────────
-
-
 @router.message(Command("help"))
 async def cmd_help(message: Message, **_kw) -> None:
-    """Handle /help — show command list."""
     await message.answer(HELP_TEXT, parse_mode="Markdown")
-
-
-# ── /delete_my_data ────────────────────────────
 
 
 @router.message(Command("delete_my_data"))
 async def cmd_delete_my_data(message: Message, state: FSMContext, **_kw) -> None:
-    """Handle /delete_my_data — confirm deletion with inline button."""
     fsm_data = await state.get_data()
     user_id: str | None = fsm_data.get("user_id")
     if not user_id:
@@ -251,8 +230,7 @@ async def cmd_delete_my_data(message: Message, state: FSMContext, **_kw) -> None
 
 @router.callback_query(F.data == "delete_data_confirm")
 async def on_delete_data_confirm(callback: CallbackQuery, state: FSMContext, **_kw) -> None:
-    """Execute cascading data deletion."""
-    client = get_api_client()
+    client = get_client()
     fsm_data = await state.get_data()
     user_id: str | None = fsm_data.get("user_id")
 
@@ -273,5 +251,4 @@ async def on_delete_data_confirm(callback: CallbackQuery, state: FSMContext, **_
 
 @router.callback_query(F.data == "delete_data_cancel")
 async def on_delete_data_cancel(callback: CallbackQuery, **_kw) -> None:
-    """Cancel data deletion."""
     await callback.message.edit_text("✅ Удаление данных отменено.")

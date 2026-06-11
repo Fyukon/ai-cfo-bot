@@ -10,6 +10,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
@@ -22,24 +23,17 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
 class Base(DeclarativeBase):
-    """Base ORM model."""
-
     pass
 
 
 def utcnow() -> datetime:
-    """Current UTC datetime."""
     return datetime.utcnow()
 
 
 def new_uuid() -> uuid.UUID:
-    """Generate a new UUIDv4."""
     return uuid.uuid4()
 
 
-# ──────────────────────────────────────────────
-# User
-# ──────────────────────────────────────────────
 class User(Base):
     __tablename__ = "users"
 
@@ -65,9 +59,6 @@ class User(Base):
     uploaded_files: Mapped[list["UploadedFile"]] = relationship(back_populates="uploader")
 
 
-# ──────────────────────────────────────────────
-# Business
-# ──────────────────────────────────────────────
 class Business(Base):
     __tablename__ = "businesses"
 
@@ -97,9 +88,6 @@ class Business(Base):
     reports: Mapped[list["Report"]] = relationship(back_populates="business")
 
 
-# ──────────────────────────────────────────────
-# BusinessMember
-# ──────────────────────────────────────────────
 class BusinessMember(Base):
     __tablename__ = "business_members"
 
@@ -107,12 +95,12 @@ class BusinessMember(Base):
         UUID(as_uuid=True), primary_key=True, default=new_uuid
     )
     business_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("businesses.id"), nullable=False
+        UUID(as_uuid=True), ForeignKey("businesses.id"), nullable=False, index=True
     )
     user_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id"), nullable=False
+        UUID(as_uuid=True), ForeignKey("users.id"), nullable=False, index=True
     )
-    role: Mapped[str] = mapped_column(String(20), nullable=False)  # owner, employee
+    role: Mapped[str] = mapped_column(String(20), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -121,12 +109,10 @@ class BusinessMember(Base):
 
     __table_args__ = (
         CheckConstraint("role IN ('owner', 'employee')", name="chk_member_role"),
+        UniqueConstraint("business_id", "user_id", name="uq_business_member"),
     )
 
 
-# ──────────────────────────────────────────────
-# Category
-# ──────────────────────────────────────────────
 class Category(Base):
     __tablename__ = "categories"
 
@@ -134,9 +120,9 @@ class Category(Base):
         UUID(as_uuid=True), primary_key=True, default=new_uuid
     )
     business_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("businesses.id"), nullable=True
+        UUID(as_uuid=True), ForeignKey("businesses.id"), nullable=True, index=True
     )
-    type: Mapped[str] = mapped_column(String(20), nullable=False)  # income, expense
+    type: Mapped[str] = mapped_column(String(20), nullable=False)
     code: Mapped[str] = mapped_column(String(50), nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     is_default: Mapped[bool] = mapped_column(default=False)
@@ -149,13 +135,11 @@ class Category(Base):
 
     __table_args__ = (
         UniqueConstraint("business_id", "type", "code", name="uq_category_type_code"),
+        UniqueConstraint("business_id", "name", name="uq_category_name"),
         CheckConstraint("type IN ('income', 'expense')", name="chk_category_type"),
     )
 
 
-# ──────────────────────────────────────────────
-# Transaction
-# ──────────────────────────────────────────────
 class Transaction(Base):
     __tablename__ = "transactions"
 
@@ -168,7 +152,7 @@ class Transaction(Base):
     created_by_user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id"), nullable=False
     )
-    type: Mapped[str] = mapped_column(String(20), nullable=False)  # income, expense
+    type: Mapped[str] = mapped_column(String(20), nullable=False)
     amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     currency: Mapped[str] = mapped_column(String(10), default="RUB")
     category_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -179,14 +163,10 @@ class Transaction(Base):
     )
     transaction_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     comment: Mapped[str | None] = mapped_column(Text, nullable=True)
-    source: Mapped[str] = mapped_column(
-        String(20), default="manual_text"
-    )  # manual_text, file_import, admin
+    source: Mapped[str] = mapped_column(String(20), default="manual_text")
     raw_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     ai_confidence: Mapped[Decimal | None] = mapped_column(Numeric(4, 3), nullable=True)
-    status: Mapped[str] = mapped_column(
-        String(20), default="confirmed"
-    )  # pending, confirmed, rejected
+    status: Mapped[str] = mapped_column(String(20), default="confirmed")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -209,12 +189,12 @@ class Transaction(Base):
             "status IN ('pending', 'confirmed', 'rejected')",
             name="chk_transaction_status",
         ),
+        Index("ix_transactions_biz_date", "business_id", "transaction_date"),
+        Index("ix_transactions_biz_type_date", "business_id", "type", "transaction_date"),
+        Index("ix_transactions_status", "status"),
     )
 
 
-# ──────────────────────────────────────────────
-# Counterparty
-# ──────────────────────────────────────────────
 class Counterparty(Base):
     __tablename__ = "counterparties"
 
@@ -222,7 +202,7 @@ class Counterparty(Base):
         UUID(as_uuid=True), primary_key=True, default=new_uuid
     )
     business_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("businesses.id"), nullable=False
+        UUID(as_uuid=True), ForeignKey("businesses.id"), nullable=False, index=True
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     type: Mapped[str | None] = mapped_column(String(50), nullable=True)
@@ -239,9 +219,6 @@ class Counterparty(Base):
     )
 
 
-# ──────────────────────────────────────────────
-# Debt
-# ──────────────────────────────────────────────
 class Debt(Base):
     __tablename__ = "debts"
 
@@ -254,15 +231,11 @@ class Debt(Base):
     counterparty_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("counterparties.id"), nullable=True
     )
-    direction: Mapped[str] = mapped_column(
-        String(20), nullable=False
-    )  # client_owes_us, we_owe_client
+    direction: Mapped[str] = mapped_column(String(20), nullable=False)
     amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     currency: Mapped[str] = mapped_column(String(10), default="RUB")
     due_date: Mapped[date | None] = mapped_column(Date, nullable=True)
-    status: Mapped[str] = mapped_column(
-        String(20), default="open"
-    )  # open, paid, cancelled
+    status: Mapped[str] = mapped_column(String(20), default="open")
     comment: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
@@ -282,12 +255,10 @@ class Debt(Base):
         CheckConstraint(
             "status IN ('open', 'paid', 'cancelled')", name="chk_debt_status"
         ),
+        Index("ix_debts_biz_status", "business_id", "status"),
     )
 
 
-# ──────────────────────────────────────────────
-# UploadedFile
-# ──────────────────────────────────────────────
 class UploadedFile(Base):
     __tablename__ = "uploaded_files"
 
@@ -303,9 +274,7 @@ class UploadedFile(Base):
     filename: Mapped[str] = mapped_column(String(500), nullable=False)
     mime_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
     storage_path: Mapped[str | None] = mapped_column(String(1000), nullable=True)
-    status: Mapped[str] = mapped_column(
-        String(20), default="uploaded"
-    )  # uploaded, processing, processed, failed
+    status: Mapped[str] = mapped_column(String(20), default="uploaded")
     rows_total: Mapped[int | None] = mapped_column(Integer, nullable=True)
     rows_imported: Mapped[int | None] = mapped_column(Integer, nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -327,9 +296,6 @@ class UploadedFile(Base):
     )
 
 
-# ──────────────────────────────────────────────
-# Report
-# ──────────────────────────────────────────────
 class Report(Base):
     __tablename__ = "reports"
 
@@ -337,11 +303,9 @@ class Report(Base):
         UUID(as_uuid=True), primary_key=True, default=new_uuid
     )
     business_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("businesses.id"), nullable=False
+        UUID(as_uuid=True), ForeignKey("businesses.id"), nullable=False, index=True
     )
-    period_type: Mapped[str] = mapped_column(
-        String(20), nullable=False
-    )  # day, week, month
+    period_type: Mapped[str] = mapped_column(String(20), nullable=False)
     period_start: Mapped[date | None] = mapped_column(Date, nullable=True)
     period_end: Mapped[date | None] = mapped_column(Date, nullable=True)
     income_total: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
@@ -361,9 +325,6 @@ class Report(Base):
     )
 
 
-# ──────────────────────────────────────────────
-# AIProcessingLog
-# ──────────────────────────────────────────────
 class AIProcessingLog(Base):
     __tablename__ = "ai_processing_logs"
 
@@ -371,10 +332,10 @@ class AIProcessingLog(Base):
         UUID(as_uuid=True), primary_key=True, default=new_uuid
     )
     business_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), nullable=True
+        UUID(as_uuid=True), nullable=True, index=True
     )
     user_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), nullable=True
+        UUID(as_uuid=True), nullable=True, index=True
     )
     task_type: Mapped[str] = mapped_column(String(100), nullable=False)
     input_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -386,13 +347,7 @@ class AIProcessingLog(Base):
     )
 
 
-# ──────────────────────────────────────────────
-# AccessToken + TokenUsage
-# ──────────────────────────────────────────────
-
 class AccessToken(Base):
-    """One-time or multi-use access token for user registration."""
-
     __tablename__ = "access_tokens"
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -401,12 +356,8 @@ class AccessToken(Base):
     code: Mapped[str] = mapped_column(
         String(64), unique=True, nullable=False, index=True
     )
-    label: Mapped[str | None] = mapped_column(
-        String(255), nullable=True, doc="Human-readable note (e.g. 'Клиент Иван, тариф Базовый')"
-    )
-    max_uses: Mapped[int | None] = mapped_column(
-        Integer, nullable=True, doc="NULL = unlimited"
-    )
+    label: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    max_uses: Mapped[int | None] = mapped_column(Integer, nullable=True)
     uses: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     is_active: Mapped[bool] = mapped_column(default=True)
     created_by_admin_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -423,8 +374,6 @@ class AccessToken(Base):
 
 
 class TokenUsage(Base):
-    """Tracks which user activated which token."""
-
     __tablename__ = "token_usages"
 
     id: Mapped[uuid.UUID] = mapped_column(

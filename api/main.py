@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from loguru import logger
 
 from api.routes import (
     ai,
@@ -16,11 +17,12 @@ from api.routes import (
     transactions,
     users,
 )
+from core.config import settings
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Startup/shutdown — migrations are handled via Alembic separately."""
+    logger.info("API starting — CORS origins: {}", settings.cors_origins)
     yield
 
 
@@ -31,16 +33,14 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS — allow all origins for development
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Include routers
 app.include_router(businesses.router, prefix="/api", tags=["Businesses"])
 app.include_router(transactions.router, prefix="/api", tags=["Transactions"])
 app.include_router(reports.router, prefix="/api", tags=["Reports"])
@@ -54,5 +54,4 @@ app.include_router(tokens.router, prefix="/api", tags=["Tokens"])
 
 @app.get("/api/health")
 async def health_check():
-    """Health check endpoint."""
     return {"status": "ok", "service": "ai-cfo-bot"}

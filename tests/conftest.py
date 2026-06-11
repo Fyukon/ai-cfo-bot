@@ -4,46 +4,48 @@ import asyncio
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
+from typing import AsyncGenerator
 
 import pytest
 import pytest_asyncio
+from httpx import ASGITransport
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from api.deps import get_db
+from api.main import app
 from core.models import Base, Business, Category, User
 
 
 @pytest.fixture(scope="session")
 def event_loop():
-    """Create a single event loop for the entire test session."""
     loop = asyncio.new_event_loop()
     yield loop
     loop.close()
 
 
-@pytest_asyncio.fixture
-async def db_session():
-    """Create an in-memory SQLite async session for testing."""
+@pytest_asyncio.fixture(scope="function")
+async def db_engine():
     engine = create_async_engine(
         "sqlite+aiosqlite:///:memory:",
         echo=False,
     )
-
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-
-    session_factory = async_sessionmaker(
-        engine, class_=AsyncSession, expire_on_commit=False
-    )
-
-    async with session_factory() as session:
-        yield session
-
+    yield engine
     await engine.dispose()
 
 
 @pytest_asyncio.fixture
+async def db_session(db_engine) -> AsyncGenerator[AsyncSession, None]:
+    session_factory = async_sessionmaker(
+        db_engine, class_=AsyncSession, expire_on_commit=False
+    )
+    async with session_factory() as session:
+        yield session
+
+
+@pytest_asyncio.fixture
 async def test_user(db_session: AsyncSession) -> User:
-    """Create a test user."""
     user = User(
         id=uuid.uuid4(),
         telegram_id=123456789,
@@ -57,7 +59,6 @@ async def test_user(db_session: AsyncSession) -> User:
 
 @pytest_asyncio.fixture
 async def test_business(db_session: AsyncSession, test_user: User) -> Business:
-    """Create a test business."""
     business = Business(
         id=uuid.uuid4(),
         owner_user_id=test_user.id,
@@ -72,7 +73,6 @@ async def test_business(db_session: AsyncSession, test_user: User) -> Business:
 
 @pytest_asyncio.fixture
 async def test_categories(db_session: AsyncSession, test_business: Business) -> dict:
-    """Create default test categories."""
     cats = [
         Category(id=uuid.uuid4(), business_id=test_business.id, type="income", code="sales", name="Продажи", is_default=True),
         Category(id=uuid.uuid4(), business_id=test_business.id, type="income", code="services", name="Услуги", is_default=True),
@@ -93,3 +93,24 @@ async def test_categories(db_session: AsyncSession, test_business: Business) -> 
         "expense_materials": cats[4],
         "expense_uncategorized": cats[5],
     }
+
+
+@pytest_asyncio.fixture
+async def api_client_with_db(db_engine) -> AsyncGenerator:
+    session_factory = async_sessionmaker(
+        db_engine, class_=AsyncSession, expire_on_commit=False
+    )
+
+    async def override_get_db():
+        async with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = override_get_db
+
+    from httpx import AsyncClient as HttpxAsyncClient
+    async with HttpxAsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        yield client
+
+    app.dependency_overrides.clear()

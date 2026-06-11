@@ -1,20 +1,19 @@
 """/categories handler — list categories."""
 
 from aiogram import Router
-from aiogram.filters import Command
+from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 from loguru import logger
 
-from bot.middlewares.db import get_api_client
+from bot.utils import get_client, md_escape
 
 router = Router(name="categories")
 
 
-@router.message(Command("categories"))
+@router.message(StateFilter(None), Command("categories"))
 async def cmd_categories(message: Message, state: FSMContext, **_kw):
-    """List all categories for the user's business."""
-    client = get_api_client()
+    client = get_client()
     fsm_data = await state.get_data()
     business_id = fsm_data.get("business_id")
 
@@ -39,11 +38,11 @@ async def cmd_categories(message: Message, state: FSMContext, **_kw):
         if income_cats:
             text += "*Доходы:*\n"
             for cat in income_cats[:10]:
-                text += f"  • {cat['name']}\n"
+                text += f"  • {md_escape(cat['name'])}\n"
         if expense_cats:
             text += "\n*Расходы:*\n"
             for cat in expense_cats[:20]:
-                text += f"  • {cat['name']}\n"
+                text += f"  • {md_escape(cat['name'])}\n"
 
         await message.answer(text, parse_mode="Markdown")
     except Exception as e:

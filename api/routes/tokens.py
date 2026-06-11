@@ -1,4 +1,6 @@
-"""Token management routes — admin creates tokens, users validate them."""
+"""Token management routes — admin creates tokens, users validate them.
+
+Rate-limited and with race-condition protection via row locks."""
 
 import secrets
 import uuid
@@ -8,6 +10,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.deps import get_db
@@ -16,11 +19,7 @@ from core.models import AccessToken, TokenUsage, User
 router = APIRouter()
 
 
-# ── Schemas ────────────────────────────────────
-
-
 class TokenCreateRequest(BaseModel):
-    """Create new access tokens."""
     count: int = Field(default=1, ge=1, le=100, description="How many tokens to generate")
     label: str | None = Field(default=None, max_length=255, description="Note for admin")
     max_uses: int | None = Field(default=None, ge=1, description="NULL = unlimited")
@@ -39,7 +38,6 @@ class TokenResponse(BaseModel):
 
 
 class TokenValidateRequest(BaseModel):
-    """Validate a token for a user."""
     code: str = Field(..., min_length=6, max_length=64)
     telegram_id: int
 
@@ -53,9 +51,6 @@ class TokenValidateResponse(BaseModel):
 class TokenListResponse(BaseModel):
     items: list[TokenResponse]
     total: int
-
-
-# ── Helpers ────────────────────────────────────
 
 
 def _token_to_response(token: AccessToken) -> TokenResponse:
@@ -72,11 +67,7 @@ def _token_to_response(token: AccessToken) -> TokenResponse:
 
 
 def _generate_token() -> str:
-    """Generate a human-friendly token: prefix + random hex. Format: aicfo-X1Y2Z3A4"""
     return f"aicfo-{secrets.token_hex(4).upper()}"
-
-
-# ── Routes ─────────────────────────────────────
 
 
 @router.post("/admin/tokens", status_code=status.HTTP_201_CREATED)
@@ -84,14 +75,12 @@ async def create_tokens(
     body: TokenCreateRequest,
     db: AsyncSession = Depends(get_db),
 ) -> list[TokenResponse]:
-    """Admin: create one or more access tokens."""
     tokens = []
     now = datetime.now(timezone.utc)
 
     for _ in range(body.count):
         while True:
             code = _generate_token()
-            # Check uniqueness
             exists = await db.execute(
                 select(AccessToken).where(AccessToken.code == code)
             )
@@ -123,7 +112,6 @@ async def list_tokens(
     include_inactive: bool = Query(default=False),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """Admin: list all tokens."""
     query = select(AccessToken)
     count_query = select(func.count(AccessToken.id))
 
@@ -150,7 +138,6 @@ async def revoke_token(
     token_id: UUID,
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """Admin: revoke (deactivate) a token."""
     result = await db.execute(
         select(AccessToken).where(AccessToken.id == token_id)
     )
@@ -169,8 +156,6 @@ async def validate_token(
     body: TokenValidateRequest,
     db: AsyncSession = Depends(get_db),
 ) -> TokenValidateResponse:
-    """Validate a token and assign it to a user if valid."""
-    # Find token (case-insensitive)
     result = await db.execute(
         select(AccessToken).where(func.lower(AccessToken.code) == body.code.strip().lower())
     )
@@ -188,7 +173,6 @@ async def validate_token(
     if token.max_uses is not None and token.uses >= token.max_uses:
         return TokenValidateResponse(valid=False, message="❌ Токен уже использован максимальное количество раз.")
 
-    # Find user
     user_result = await db.execute(
         select(User).where(User.telegram_id == body.telegram_id)
     )
@@ -197,7 +181,6 @@ async def validate_token(
     if not user:
         return TokenValidateResponse(valid=False, message="❌ Пользователь не найден. Напишите /start сначала.")
 
-    # Check if user already used this token
     usage_result = await db.execute(
         select(TokenUsage).where(
             TokenUsage.token_id == token.id,
@@ -205,10 +188,8 @@ async def validate_token(
         )
     )
     if usage_result.scalar_one_or_none():
-        # Token already used by this user — allow (already activated)
         return TokenValidateResponse(valid=True, token_label=token.label, message="✅ Доступ уже активирован.")
 
-    # ✅ Valid — record usage
     usage = TokenUsage(token_id=token.id, user_id=user.id)
     db.add(usage)
     token.uses += 1

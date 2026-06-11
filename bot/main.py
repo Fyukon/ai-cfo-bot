@@ -1,11 +1,7 @@
-"""AI CFO Bot — Telegram bot entry point.
-
-Run with: python -m bot.main
-"""
-
 import asyncio
 import importlib
 import os
+import signal
 from typing import Optional
 
 from aiogram import Bot, Dispatcher, Router
@@ -13,20 +9,21 @@ from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.types import BotCommand
 from loguru import logger
 
-from bot.middlewares.db import DatabaseMiddleware
+from bot.middlewares.db import get_db_middleware
 from core.config import settings
 
 
 async def set_commands(bot: Bot) -> None:
-    """Register bot commands shown in the Telegram menu."""
     commands = [
         BotCommand(command="start", description="Запустить бота"),
         BotCommand(command="help", description="Справка"),
         BotCommand(command="add", description="Добавить операцию"),
+        BotCommand(command="cancel", description="Отменить действие"),
         BotCommand(command="report", description="Отчёт"),
         BotCommand(command="day", description="Итоги за день"),
         BotCommand(command="week", description="Итоги за неделю"),
         BotCommand(command="month", description="Итоги за месяц"),
+        BotCommand(command="transactions", description="Список операций"),
         BotCommand(command="debts", description="Долги"),
         BotCommand(command="upload", description="Загрузить файл"),
         BotCommand(command="export", description="Экспорт данных"),
@@ -42,11 +39,11 @@ async def set_commands(bot: Bot) -> None:
 
 
 def get_handlers_router() -> Router:
-    """Import and return a combined router from all handler modules."""
     root_router = Router()
 
     handler_modules = [
         ("bot.handlers.start", "router"),
+        ("bot.handlers.cancel", "router"),
         ("bot.handlers.transactions", "router"),
         ("bot.handlers.reports", "router"),
         ("bot.handlers.debts", "router"),
@@ -65,44 +62,93 @@ def get_handlers_router() -> Router:
                 root_router.include_router(sub_router)
                 logger.info("Included router from {}", module_path)
         except ImportError:
-            logger.debug("Handler module not yet available: {}", module_path)
+            logger.warning("Handler module not available: {}", module_path)
 
     return root_router
 
 
 def create_session() -> Optional[AiohttpSession]:
-    """Create an aiogram session with proxy if configured."""
-    proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or os.environ.get("TELEGRAM_PROXY_URL")
+    proxy = (
+        os.environ.get("HTTPS_PROXY")
+        or os.environ.get("https_proxy")
+        or os.environ.get("TELEGRAM_PROXY_URL")
+    )
     if proxy:
-        logger.info(f"Configuring proxy: {proxy}")
+        safe_proxy = proxy
+        if "@" in proxy:
+            parts = proxy.split("@")
+            if len(parts) == 2:
+                safe_proxy = f"***@{parts[1]}"
+        logger.info("Configuring proxy: {}", safe_proxy)
         return AiohttpSession(proxy=proxy)
     return None
 
 
+_shutdown_event: asyncio.Event | None = None
+
+
 async def main() -> None:
-    """Configure and start the bot in long-polling mode."""
+    global _shutdown_event
+    _shutdown_event = asyncio.Event()
+
     logger.info("Starting AI CFO Bot…")
 
     session = create_session()
-    bot = Bot(token=settings.bot_token, session=session) if session else Bot(token=settings.bot_token)
+    bot = (
+        Bot(token=settings.bot_token, session=session)
+        if session
+        else Bot(token=settings.bot_token)
+    )
     dp = Dispatcher()
 
-    # Register middlewares
-    dp.update.middleware(DatabaseMiddleware())
+    middleware = get_db_middleware()
+    dp.update.middleware(middleware)
 
-    # Include all handler routers
     router = get_handlers_router()
     dp.include_router(router)
 
-    # Register bot commands on startup (non-critical)
     await set_commands(bot)
 
-    logger.info("Bot is polling for updates…")
+    loop = asyncio.get_running_loop()
+
+    def _handle_sigterm() -> None:
+        logger.info("Received SIGTERM, shutting down…")
+        _shutdown_event.set()
+
+    def _handle_sigint() -> None:
+        logger.info("Received SIGINT, shutting down…")
+        _shutdown_event.set()
+
     try:
-        await dp.start_polling(bot)
-    except Exception as e:
-        logger.error(f"Polling error: {e}")
-        raise
+        loop.add_signal_handler(signal.SIGTERM, _handle_sigterm)
+        loop.add_signal_handler(signal.SIGINT, _handle_sigint)
+    except NotImplementedError:
+        logger.warning("Signal handlers not supported on this platform")
+
+    logger.info("Bot is polling for updates…")
+
+    async def _polling() -> None:
+        try:
+            await dp.start_polling(bot)
+        except Exception as e:
+            logger.error(f"Polling error: {e}")
+            raise
+
+    poll_task = asyncio.create_task(_polling())
+
+    await _shutdown_event.wait()
+
+    logger.info("Shutting down bot…")
+    await dp.stop_polling()
+    poll_task.cancel()
+    try:
+        await poll_task
+    except asyncio.CancelledError:
+        pass
+
+    await middleware.shutdown()
+    await bot.session.close()
+    logger.info("Shutdown complete")
 
 
 if __name__ == "__main__":

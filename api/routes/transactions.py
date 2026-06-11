@@ -1,12 +1,12 @@
 """Transaction CRUD routes."""
 
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.deps import get_current_business, get_db
@@ -15,13 +15,8 @@ from core.models import Counterparty, Transaction
 router = APIRouter()
 
 
-# ── Schemas ────────────────────────────────────
-
-
 class TransactionCreateRequest(BaseModel):
-    """Request body for creating a transaction."""
-
-    type: str = Field(..., pattern="^(income|expense)$", description="Transaction type")
+    type: str = Field(..., pattern="^(income|expense)$")
     amount: Decimal = Field(..., gt=0, max_digits=14, decimal_places=2)
     currency: str = Field(default="RUB", max_length=10)
     category_id: UUID | None = None
@@ -34,16 +29,12 @@ class TransactionCreateRequest(BaseModel):
 
 
 class TransactionUpdateRequest(BaseModel):
-    """Request body for updating a transaction."""
-
     category_id: UUID | None = None
     comment: str | None = Field(None, max_length=2000)
     status: str | None = Field(None, pattern="^(pending|confirmed|rejected)$")
 
 
 class TransactionResponse(BaseModel):
-    """Response schema for a transaction."""
-
     id: str
     business_id: str
     created_by_user_id: str
@@ -63,15 +54,10 @@ class TransactionResponse(BaseModel):
 
 
 class TransactionListResponse(BaseModel):
-    """Response schema for transaction list."""
-
     items: list[TransactionResponse]
     total: int
     limit: int
     offset: int
-
-
-# ── Helpers ────────────────────────────────────
 
 
 async def _get_or_create_counterparty(
@@ -79,7 +65,6 @@ async def _get_or_create_counterparty(
     business_id: UUID,
     name: str,
 ) -> Counterparty:
-    """Find existing counterparty by name or create a new one."""
     result = await db.execute(
         select(Counterparty).where(
             Counterparty.business_id == business_id,
@@ -99,7 +84,6 @@ async def _get_or_create_counterparty(
 
 
 def _tx_to_response(tx: Transaction, cp_name: str | None = None) -> TransactionResponse:
-    """Convert a Transaction ORM object to a response dict."""
     return TransactionResponse(
         id=str(tx.id),
         business_id=str(tx.business_id),
@@ -118,9 +102,6 @@ def _tx_to_response(tx: Transaction, cp_name: str | None = None) -> TransactionR
     )
 
 
-# ── Routes ─────────────────────────────────────
-
-
 @router.post("/transactions", response_model=TransactionResponse, status_code=status.HTTP_201_CREATED)
 async def create_transaction(
     body: TransactionCreateRequest,
@@ -128,11 +109,8 @@ async def create_transaction(
     user_id: UUID = Query(..., description="User ID creating the transaction"),
     db: AsyncSession = Depends(get_db),
 ):
-    """Create a new transaction. Auto-creates counterparty if counterparty_name is given and doesn't exist."""
-    # Verify business exists
     business = await get_current_business(business_id, db)
 
-    # Auto-create counterparty if name provided
     counterparty_id = None
     counterparty_name = body.counterparty_name
     if counterparty_name:
@@ -166,13 +144,14 @@ async def list_transactions(
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     status: str | None = Query(default=None, pattern="^(pending|confirmed|rejected)$"),
+    type: str | None = Query(default=None, pattern="^(income|expense)$"),
+    date_from: date | None = Query(default=None, description="Start date filter (YYYY-MM-DD)"),
+    date_to: date | None = Query(default=None, description="End date filter (YYYY-MM-DD)"),
+    search: str | None = Query(default=None, description="Search in comment and counterparty name"),
     db: AsyncSession = Depends(get_db),
 ):
-    """List transactions for a business with pagination and optional status filter."""
-    # Verify business exists
     await get_current_business(business_id, db)
 
-    # Base query
     base_query = select(Transaction).where(Transaction.business_id == business_id)
     count_query = select(func.count(Transaction.id)).where(Transaction.business_id == business_id)
 
@@ -180,11 +159,38 @@ async def list_transactions(
         base_query = base_query.where(Transaction.status == status)
         count_query = count_query.where(Transaction.status == status)
 
-    # Get total count
+    if type:
+        base_query = base_query.where(Transaction.type == type)
+        count_query = count_query.where(Transaction.type == type)
+
+    if date_from:
+        base_query = base_query.where(Transaction.transaction_date >= date_from)
+        count_query = count_query.where(Transaction.transaction_date >= date_from)
+
+    if date_to:
+        base_query = base_query.where(Transaction.transaction_date <= date_to)
+        count_query = count_query.where(Transaction.transaction_date <= date_to)
+
+    if search:
+        counterparty_ids = []
+        cp_result = await db.execute(
+            select(Counterparty.id).where(
+                Counterparty.business_id == business_id,
+                Counterparty.name.ilike(f"%{search}%"),
+            )
+        )
+        counterparty_ids = [row.id for row in cp_result]
+
+        search_filter = Transaction.comment.ilike(f"%{search}%")
+        if counterparty_ids:
+            search_filter = or_(search_filter, Transaction.counterparty_id.in_(counterparty_ids))
+
+        base_query = base_query.where(search_filter)
+        count_query = count_query.where(search_filter)
+
     total_result = await db.execute(count_query)
     total = total_result.scalar() or 0
 
-    # Get items with counterparty names
     base_query = (
         base_query
         .order_by(Transaction.transaction_date.desc(), Transaction.created_at.desc())
@@ -194,7 +200,6 @@ async def list_transactions(
     result = await db.execute(base_query)
     transactions = result.scalars().all()
 
-    # Fetch counterparty names
     cp_ids = {tx.counterparty_id for tx in transactions if tx.counterparty_id}
     cp_map: dict[UUID, str] = {}
     if cp_ids:
@@ -218,7 +223,6 @@ async def get_transaction(
     transaction_id: UUID,
     db: AsyncSession = Depends(get_db),
 ):
-    """Get a single transaction by ID."""
     result = await db.execute(
         select(Transaction).where(Transaction.id == transaction_id)
     )
@@ -229,7 +233,6 @@ async def get_transaction(
             detail=f"Transaction '{transaction_id}' not found",
         )
 
-    # Fetch counterparty name
     cp_name = None
     if tx.counterparty_id:
         cp_result = await db.execute(
@@ -246,7 +249,6 @@ async def update_transaction(
     body: TransactionUpdateRequest,
     db: AsyncSession = Depends(get_db),
 ):
-    """Update a transaction (category, comment, status)."""
     result = await db.execute(
         select(Transaction).where(Transaction.id == transaction_id)
     )
@@ -257,7 +259,6 @@ async def update_transaction(
             detail=f"Transaction '{transaction_id}' not found",
         )
 
-    # Apply partial updates
     if body.category_id is not None:
         tx.category_id = body.category_id
     if body.comment is not None:
@@ -268,7 +269,6 @@ async def update_transaction(
     await db.flush()
     await db.refresh(tx)
 
-    # Fetch counterparty name
     cp_name = None
     if tx.counterparty_id:
         cp_result = await db.execute(
@@ -284,7 +284,6 @@ async def delete_transaction(
     transaction_id: UUID,
     db: AsyncSession = Depends(get_db),
 ):
-    """Soft-delete a transaction by setting its status to 'rejected'."""
     result = await db.execute(
         select(Transaction).where(Transaction.id == transaction_id)
     )

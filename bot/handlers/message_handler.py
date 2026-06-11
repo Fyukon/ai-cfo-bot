@@ -6,9 +6,9 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 from loguru import logger
 
-from bot.middlewares.db import get_api_client
 from bot.keyboards.inline import debt_actions_kb, edit_transaction_kb
 from bot.keyboards.reply import main_keyboard
+from bot.utils import fmt_amount, fmt_delta, get_client, md_escape
 
 router = Router(name="message_handler")
 
@@ -24,28 +24,9 @@ HELP_HINT = (
 )
 
 
-def _fmt_amount(amount: float) -> str:
-    """Format amount with thousand separators and ₽ sign."""
-    return f"{amount:,.0f} ₽".replace(",", " ")
-
-
-def _fmt_delta(delta: dict) -> str:
-    """Format delta with arrow."""
-    amt = delta["amount"]
-    pct = delta["percent"]
-    if amt > 0:
-        return f"📈 +{_fmt_amount(amt)} (+{pct}%)"
-    elif amt < 0:
-        return f"📉 {_fmt_amount(amt)} ({pct}%)"
-    return "0 (без изменений)"
-
-
-# ── Keyboard button handlers (must be before catch-all) ─────────
-
-
 @router.message(F.text == "📊 Отчёт за день")
 async def btn_report_day(message: Message, state: FSMContext, **_kw) -> None:
-    client = get_api_client()
+    client = get_client()
     fsm_data = await state.get_data()
     business_id = fsm_data.get("business_id")
     if not business_id:
@@ -56,7 +37,7 @@ async def btn_report_day(message: Message, state: FSMContext, **_kw) -> None:
 
 @router.message(F.text == "📅 Отчёт за месяц")
 async def btn_report_month(message: Message, state: FSMContext, **_kw) -> None:
-    client = get_api_client()
+    client = get_client()
     fsm_data = await state.get_data()
     business_id = fsm_data.get("business_id")
     if not business_id:
@@ -77,7 +58,7 @@ async def btn_add(message: Message, **_kw) -> None:
 
 @router.message(F.text == "🔔 Долги")
 async def btn_debts(message: Message, state: FSMContext, **_kw) -> None:
-    client = get_api_client()
+    client = get_client()
     fsm_data = await state.get_data()
     business_id = fsm_data.get("business_id")
     if not business_id:
@@ -88,7 +69,7 @@ async def btn_debts(message: Message, state: FSMContext, **_kw) -> None:
 
 @router.message(F.text == "📂 Категории")
 async def btn_categories(message: Message, state: FSMContext, **_kw) -> None:
-    client = get_api_client()
+    client = get_client()
     fsm_data = await state.get_data()
     business_id = fsm_data.get("business_id")
     if not business_id:
@@ -106,9 +87,9 @@ async def btn_categories(message: Message, state: FSMContext, **_kw) -> None:
         expense_cats = [c for c in cat_list if c.get("type") == "expense"]
         text = "📂 *Категории*\n\n"
         if income_cats:
-            text += "*Доходы:*\n" + "\n".join(f"  • {c['name']}" for c in income_cats[:10])
+            text += "*Доходы:*\n" + "\n".join(f"  • {md_escape(c['name'])}" for c in income_cats[:10])
         if expense_cats:
-            text += "\n\n*Расходы:*\n" + "\n".join(f"  • {c['name']}" for c in expense_cats[:20])
+            text += "\n\n*Расходы:*\n" + "\n".join(f"  • {md_escape(c['name'])}" for c in expense_cats[:20])
         await message.answer(text, parse_mode="Markdown")
     except Exception as e:
         logger.error(f"Categories btn error: {e}")
@@ -121,13 +102,9 @@ async def btn_export(message: Message, state: FSMContext, **_kw) -> None:
     await message.answer("📤 Выберите период для экспорта:", reply_markup=export_period_kb())
 
 
-# ── Catch-all text handler ──────────────────────
-
-
 @router.message(F.text, ~F.text.startswith("/"))
 async def handle_any_text(message: Message, state: FSMContext, **_kw) -> None:
-    """Catch-all text handler — routes via AI parse-message intent."""
-    client = get_api_client()
+    client = get_client()
     text = message.text.strip()
 
     fsm_data = await state.get_data()
@@ -173,11 +150,7 @@ async def handle_any_text(message: Message, state: FSMContext, **_kw) -> None:
         await message.answer(HELP_HINT)
 
 
-# ── Intent handlers ──────────────────────────────
-
-
 async def _fetch_and_send_report(message: Message, client: httpx.AsyncClient, business_id: str, period: str) -> None:
-    """Fetch and display a report for given period."""
     try:
         resp = await client.get("/reports/summary", params={"business_id": business_id, "period": period})
         if resp.status_code != 200:
@@ -196,14 +169,14 @@ async def _fetch_and_send_report(message: Message, client: httpx.AsyncClient, bu
         lines = [
             f"📊 *Отчёт {period_label}*",
             "",
-            f"📈 Доход: *{_fmt_amount(income)}*",
-            f"📉 Расход: *{_fmt_amount(expense)}*",
-            f"💰 Прибыль: *{_fmt_amount(profit)}*",
+            f"📈 Доход: *{fmt_amount(income)}*",
+            f"📉 Расход: *{fmt_amount(expense)}*",
+            f"💰 Прибыль: *{fmt_amount(profit)}*",
         ]
         if top_cat and top_cat.get("category"):
-            lines.append(f"📂 Топ расхода: *{top_cat['category']}* — {_fmt_amount(float(top_cat.get('amount', 0)))}")
+            lines.append(f"📂 Топ расхода: *{md_escape(top_cat['category'])}* — {fmt_amount(float(top_cat.get('amount', 0)))}")
         if debts_count > 0:
-            lines.append(f"🔔 Открытых долгов: *{debts_count}* на {_fmt_amount(open_debts)}")
+            lines.append(f"🔔 Открытых долгов: *{debts_count}* на {fmt_amount(open_debts)}")
         if cashflow_warn:
             lines.append("⚠️ *Внимание:* расходы превышают доходы!")
         await message.answer("\n".join(lines), parse_mode="Markdown")
@@ -236,9 +209,9 @@ async def _handle_create_transaction(
         body = {k: v for k, v in body.items() if v is not None or k in ("type", "amount", "source", "transaction_date")}
         save_resp = await client.post("/transactions", params={"business_id": business_id, "user_id": user_id}, json=body)
         if save_resp.status_code in (200, 201):
-            lines = [f"{type_label}: *{_fmt_amount(float(amount))}*"]
-            if category: lines.append(f"📂 {category}")
-            if counterparty: lines.append(f"🏢 {counterparty}")
+            lines = [f"{type_label}: *{fmt_amount(float(amount))}*"]
+            if category: lines.append(f"📂 {md_escape(category)}")
+            if counterparty: lines.append(f"🏢 {md_escape(counterparty)}")
             await message.answer("✅ *Сохранено:*\n" + "\n".join(lines), parse_mode="Markdown")
         else:
             logger.warning(f"Save tx failed: {save_resp.status_code} {save_resp.text}")
@@ -263,8 +236,8 @@ async def _handle_create_debt(message: Message, client: httpx.AsyncClient, parse
         resp = await client.post("/debts", params={"business_id": business_id}, json=body)
         if resp.status_code in (200, 201):
             debt = resp.json()
-            lines = [f"{dir_label}: *{_fmt_amount(float(amount))}*"]
-            if counterparty: lines.append(f"🏢 {counterparty}")
+            lines = [f"{dir_label}: *{fmt_amount(float(amount))}*"]
+            if counterparty: lines.append(f"🏢 {md_escape(counterparty)}")
             await message.answer("✅ *Долг записан:*\n" + "\n".join(lines), parse_mode="Markdown",
                                  reply_markup=debt_actions_kb(debt.get("id", "")))
         else:
@@ -288,15 +261,23 @@ async def _handle_ask_debts(message: Message, client: httpx.AsyncClient, busines
         items = body if isinstance(body, list) else body.get("items", [])
         if not items:
             await message.answer("✅ Открытых долгов нет."); return
-        lines = ["🔔 *Открытые долги:*", ""]
+
+        debts_text = "🔔 *Открытые долги:*\n\n"
         total = 0.0
         for d in items:
             direction = "🟢 Нам должны" if d.get("direction") == "client_owes_us" else "🔴 Мы должны"
             amt = float(d.get("amount", 0)); total += amt
             cp = d.get("counterparty_name", d.get("counterparty", "—"))
-            lines.append(f"{direction} {_fmt_amount(amt)} — {cp}")
-        lines.append(""); lines.append(f"📌 *Всего:* {_fmt_amount(total)}")
-        await message.answer("\n".join(lines), parse_mode="Markdown")
+            due = d.get("due_date", "")
+            debt_id = d.get("id", "")
+            line = f"{direction} {fmt_amount(amt)} — {md_escape(cp)}"
+            if due:
+                line += f" (до {due})"
+            debts_text += line + "\n"
+            await message.answer(line, parse_mode="Markdown", reply_markup=debt_actions_kb(debt_id))
+
+        debts_text += f"\n📌 *Всего:* {fmt_amount(total)}"
+        await message.answer(debts_text, parse_mode="Markdown")
     except Exception as e:
         logger.error(f"Debts fetch error: {e}")
         await message.answer("❌ Ошибка загрузки долгов.")
@@ -313,9 +294,9 @@ async def _handle_edit_last(message: Message, client: httpx.AsyncClient, busines
             await message.answer("📭 Операций пока нет."); return
         tx = items[0]
         type_label = "📈 Доход" if tx.get("type") == "income" else "📉 Расход"
-        lines = ["📝 *Последняя операция:*", f"{type_label}: {_fmt_amount(float(tx.get('amount', 0)))}"]
-        if tx.get("counterparty_name"): lines.append(f"🏢 {tx['counterparty_name']}")
-        if tx.get("category_name"): lines.append(f"📂 {tx['category_name']}")
+        lines = ["📝 *Последняя операция:*", f"{type_label}: {fmt_amount(float(tx.get('amount', 0)))}"]
+        if tx.get("counterparty_name"): lines.append(f"🏢 {md_escape(tx['counterparty_name'])}")
+        if tx.get("category_name"): lines.append(f"📂 {md_escape(tx['category_name'])}")
         await message.answer("\n".join(lines), parse_mode="Markdown",
                              reply_markup=edit_transaction_kb(tx.get("id", "")))
     except Exception as e:
@@ -324,7 +305,6 @@ async def _handle_edit_last(message: Message, client: httpx.AsyncClient, busines
 
 
 async def _handle_ask_question(message: Message, client: httpx.AsyncClient, business_id: str, parsed: dict) -> None:
-    """Handle free-form financial questions via AI."""
     question = parsed.get("question") or message.text
 
     await message.answer("🤔 *Анализирую данные...*", parse_mode="Markdown")
@@ -346,7 +326,6 @@ async def _handle_ask_question(message: Message, client: httpx.AsyncClient, busi
 
 
 async def _handle_compare_periods(message: Message, client: httpx.AsyncClient, business_id: str, parsed: dict) -> None:
-    """Handle period comparison request."""
     period = parsed.get("period_hint") or "month"
 
     try:
@@ -357,15 +336,14 @@ async def _handle_compare_periods(message: Message, client: httpx.AsyncClient, b
 
         data = resp.json()
         cur = data["current"]
-        prev = data["previous"]
         delta = data["delta"]
 
         lines = [
             f"📊 *Сравнение: этот месяц vs прошлый*",
             "",
-            f"📈 Доход: {_fmt_amount(cur['income'])} → {_fmt_delta(delta['income'])}",
-            f"📉 Расход: {_fmt_amount(cur['expense'])} → {_fmt_delta(delta['expense'])}",
-            f"💰 Прибыль: {_fmt_amount(cur['profit'])} → {_fmt_delta(delta['profit'])}",
+            f"📈 Доход: {fmt_amount(cur['income'])} → {fmt_delta(delta['income'])}",
+            f"📉 Расход: {fmt_amount(cur['expense'])} → {fmt_delta(delta['expense'])}",
+            f"💰 Прибыль: {fmt_amount(cur['profit'])} → {fmt_delta(delta['profit'])}",
         ]
         await message.answer("\n".join(lines), parse_mode="Markdown")
     except Exception as e:
@@ -374,7 +352,6 @@ async def _handle_compare_periods(message: Message, client: httpx.AsyncClient, b
 
 
 async def _handle_anomaly_check(message: Message, client: httpx.AsyncClient, business_id: str) -> None:
-    """Check for financial anomalies."""
     await message.answer("🔍 *Ищу аномалии...*", parse_mode="Markdown")
 
     try:

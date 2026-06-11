@@ -15,12 +15,7 @@ from core.models import Counterparty, Debt
 router = APIRouter()
 
 
-# ── Schemas ────────────────────────────────────
-
-
 class DebtCreateRequest(BaseModel):
-    """Request body for creating a debt."""
-
     counterparty_id: UUID | None = None
     counterparty_name: str | None = Field(None, max_length=255)
     direction: str = Field(..., pattern="^(client_owes_us|we_owe_client)$")
@@ -31,8 +26,6 @@ class DebtCreateRequest(BaseModel):
 
 
 class DebtUpdateRequest(BaseModel):
-    """Request body for updating a debt."""
-
     status: str | None = Field(None, pattern="^(open|paid|cancelled)$")
     amount: Decimal | None = Field(None, gt=0, max_digits=14, decimal_places=2)
     due_date: date | None = None
@@ -40,8 +33,6 @@ class DebtUpdateRequest(BaseModel):
 
 
 class DebtResponse(BaseModel):
-    """Response schema for a debt."""
-
     id: str
     business_id: str
     counterparty_id: str | None = None
@@ -58,14 +49,11 @@ class DebtResponse(BaseModel):
 
 
 class DebtListResponse(BaseModel):
-    """Response schema for debt list."""
-
     items: list[DebtResponse]
     total: int
 
 
 def _debt_to_response(debt: Debt, cp_name: str | None = None) -> DebtResponse:
-    """Convert a Debt ORM object to a response."""
     return DebtResponse(
         id=str(debt.id),
         business_id=str(debt.business_id),
@@ -81,19 +69,14 @@ def _debt_to_response(debt: Debt, cp_name: str | None = None) -> DebtResponse:
     )
 
 
-# ── Routes ─────────────────────────────────────
-
-
 @router.post("/debts", response_model=DebtResponse, status_code=status.HTTP_201_CREATED)
 async def create_debt(
     body: DebtCreateRequest,
     business_id: UUID = Query(..., description="Business ID"),
     db: AsyncSession = Depends(get_db),
 ):
-    """Create a new debt record."""
     business = await get_current_business(business_id, db)
 
-    # Resolve counterparty
     counterparty_id = body.counterparty_id
     counterparty_name = body.counterparty_name
     if counterparty_name and not counterparty_id:
@@ -133,7 +116,6 @@ async def list_debts(
     status: str | None = Query(default=None, pattern="^(open|paid|cancelled)$"),
     db: AsyncSession = Depends(get_db),
 ):
-    """List debts for a business with optional status filter."""
     await get_current_business(business_id, db)
 
     base_query = select(Debt).where(Debt.business_id == business_id)
@@ -151,7 +133,6 @@ async def list_debts(
     result = await db.execute(base_query)
     debts = result.scalars().all()
 
-    # Fetch counterparty names
     cp_ids = {d.counterparty_id for d in debts if d.counterparty_id}
     cp_map: dict[UUID, str] = {}
     if cp_ids:
@@ -169,15 +150,19 @@ async def list_debts(
 async def update_debt(
     debt_id: UUID,
     body: DebtUpdateRequest,
+    business_id: UUID = Query(..., description="Business ID to verify ownership"),
     db: AsyncSession = Depends(get_db),
 ):
-    """Update debt status, amount, due_date, or comment."""
-    result = await db.execute(select(Debt).where(Debt.id == debt_id))
+    await get_current_business(business_id, db)
+
+    result = await db.execute(
+        select(Debt).where(Debt.id == debt_id, Debt.business_id == business_id)
+    )
     debt = result.scalar_one_or_none()
     if debt is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Debt '{debt_id}' not found",
+            detail=f"Debt '{debt_id}' not found in business '{business_id}'",
         )
 
     if body.status is not None:

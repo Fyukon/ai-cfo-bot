@@ -1,20 +1,19 @@
 """/settings handler — show business settings."""
 
 from aiogram import Router
-from aiogram.filters import Command
+from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 from loguru import logger
 
-from bot.middlewares.db import get_api_client
+from bot.utils import get_client, md_escape
 
 router = Router(name="settings")
 
 
-@router.message(Command("settings"))
+@router.message(StateFilter(None), Command("settings"))
 async def cmd_settings(message: Message, state: FSMContext, **_kw):
-    """Show current business settings."""
-    client = get_api_client()
+    client = get_client()
     fsm_data = await state.get_data()
     business_id = fsm_data.get("business_id")
 
@@ -27,12 +26,15 @@ async def cmd_settings(message: Message, state: FSMContext, **_kw):
         resp.raise_for_status()
         business = resp.json()
 
+        created_at = business.get("created_at") or "—"
+        created_short = created_at[:10] if created_at != "—" else "—"
+
         text = (
             f"⚙️ *Настройки бизнеса*\n\n"
-            f"Название: {business.get('name', '—')}\n"
+            f"Название: {md_escape(business.get('name', '—'))}\n"
             f"Валюта: {business.get('currency', 'RUB')}\n"
             f"Часовой пояс: {business.get('timezone', 'Europe/Moscow')}\n"
-            f"Создан: {business.get('created_at', '—')[:10]}\n"
+            f"Создан: {created_short}\n"
         )
         await message.answer(text, parse_mode="Markdown")
     except Exception as e:
